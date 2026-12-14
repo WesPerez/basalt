@@ -21,6 +21,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
 int failures = 0;
 void check(bool ok, const std::string& what) {
@@ -29,6 +33,9 @@ void check(bool ok, const std::string& what) {
 }
 
 int child_echo() {
+#ifdef _WIN32
+    if (GetConsoleWindow()) return 1;
+#endif
     // the protocol is newline-framed bytes: no text-mode translation may touch it
     basalt::platform::set_stdio_binary();
     std::fprintf(stderr, "child ready\n");
@@ -54,6 +61,9 @@ int main(int argc, char** argv) {
         return basalt::platform::exec_replacing(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::strcmp(argv[1], "--echo") == 0) return child_echo();
     if (argc > 1 && std::strcmp(argv[1], "--both") == 0) {
+#ifdef _WIN32
+        if (GetConsoleWindow()) return 1;
+#endif
         std::fputs("to stdout\n", stdout);
         std::fflush(stdout);
         std::fputs("to stderr\n", stderr);

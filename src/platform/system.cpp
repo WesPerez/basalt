@@ -65,7 +65,7 @@ std::optional<std::string> capture_output(const std::vector<std::string>& argv, 
     si.hStdOutput = wr;
     si.hStdError = include_stderr ? wr : nul;
     PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     CloseHandle(wr);
     CloseHandle(nul);
     if (!ok) {
