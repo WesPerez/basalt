@@ -32,6 +32,7 @@ from serve.config import more_samplers_on
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
 from serve.config import GRAMMAR_DEFAULT
 from serve.monitor import Monitor
+from serve.util.thinking import ThinkingCycle
 
 
 def meminfo_mib(field: str) -> int | None:
@@ -1890,6 +1891,7 @@ class Service:
                     quoted, quoted_n, marker = False, 0, ""   # the answer ended inside a quote: its marker is text
                     pt_settled = False                  # the engine's PT line was applied to the total cap
                     run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
+                    cycle = ThinkingCycle(self.thinking_loop_tokens) if self.thinking_loop_tokens else None
                     think_fences, think_fence_carry = 0, ""  # ``` fences counted across token boundaries in reasoning
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
                     for ev in opening:
@@ -2017,7 +2019,11 @@ class Service:
                                 if parser.state == "reasoning":
                                     run_n = run_n + 1 if t == run_id else 1
                                     run_id = t
+                                    period = cycle.feed(t) if cycle else 0
                                 else:
+                                    if cycle and run_n:
+                                        cycle.reset()
+                                    period = 0
                                     run_n = 0
                                 thinking_n += parser.state == "reasoning"
                                 piece = detok.push(t)
@@ -2048,7 +2054,7 @@ class Service:
                                 if stops is not None and stops.hit is not None:
                                     finish = "stop"         # gen.close() below STOPs the engine
                                     break
-                                think_stagnated = ""
+                                think_stagnated = f"repeated a {period}-token cycle" if period else ""
                                 if parser.state != "reasoning":
                                     if think_fences or think_fence_carry:
                                         think_fences, think_fence_carry = 0, ""

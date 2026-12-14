@@ -3298,6 +3298,32 @@ class ThinkingBudget(unittest.TestCase):
         self.assertEqual((msg["reasoning_content"], msg["content"]), (self.engine.THOUGHT, "0" * 600))
         self.assertEqual(len(self.engine.prompts), 1)
 
+    def test_periodic_thinking_closes_once_and_preserves_the_answer(self):
+        self.engine.THOUGHT = "check " + "ab" * 1400
+        self.engine.ANSWER = "xy" * 350
+        code, b = self.openai(max_tokens=3000)
+        self.assertEqual(code, 200, b)
+        message = b["choices"][0]["message"]
+        self.assertTrue(512 <= len(message["reasoning_content"]) < 600)
+        self.assertEqual(message["content"], self.engine.ANSWER)
+        self.assertEqual(b["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(len(self.engine.prompts), 2)
+
+    def test_short_or_interrupted_cycles_and_opt_out(self):
+        from serve.util.thinking import ThinkingCycle
+        cycle = ThinkingCycle(256)
+        self.assertFalse(any(cycle.feed(t) for t in [1, 2] * 255))
+        cycle.reset()
+        self.assertFalse(any(cycle.feed(t) for t in ([1, 2] * 240 + [9]) * 5))
+        cycle.reset()
+        self.assertEqual(max(cycle.feed(t) for t in list(range(16)) * 32), 16)
+        self.svc.thinking_loop_tokens = 0
+        self.engine.THOUGHT = "ab" * 400
+        code, b = self.openai(max_tokens=2000)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["choices"][0]["message"]["reasoning_content"], self.engine.THOUGHT)
+        self.assertEqual(len(self.engine.prompts), 1)
+
     def test_the_loop_safeguard_can_be_turned_off(self):
         self.svc.thinking_loop_tokens = 0
         self.engine.THOUGHT = "Let me see. " + "0" * 400
