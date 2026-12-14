@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
+#include "basalt/core/progress.hpp"
 
 namespace basalt::prefill::fp4 {
 namespace {
