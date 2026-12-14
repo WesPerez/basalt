@@ -51,6 +51,10 @@ slot's own tokens even when the model wrote it in other pieces than the tokenize
 
 ### Session affinity
 
+Chat Completions and Responses also accept a nonblank `prompt_cache_key` of up to 1024 characters as a slot hint
+when the request has no session ID. The server hashes this hint and still checks the actual token prefix. It does
+not use the hint to cancel a request, trigger Answer Now or pin an exclusive slot.
+
 With several slots, a request that names its session goes to the slot that session's conversation sits in, so the next turn continues
 the K/V already there. A text turn that omits the previous reply's thinking still prefers its session's slot when it
 keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.

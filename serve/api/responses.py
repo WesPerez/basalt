@@ -110,6 +110,15 @@ def _content(content, param):
     return _parts_of(parts)
 
 
+def visible_summary(item: dict) -> str:
+    """Use only the client's readable summary. Foreign opaque state has no local decoder."""
+    summary = item.get("summary")
+    if isinstance(summary, list):
+        summary = "\n".join(p["text"] for p in summary if isinstance(p, dict)
+                            and p.get("type") in ("summary_text", "text") and isinstance(p.get("text"), str))
+    return summary if isinstance(summary, str) and summary.strip() else ""
+
+
 def _reasoning_text(item, param) -> str:
     """The thinking of a reasoning item: reasoning_text content, else our own encrypted_content."""
     content = item.get("content")
@@ -134,7 +143,7 @@ def _reasoning_text(item, param) -> str:
         except (ValueError, KeyError, TypeError, UnicodeError):
             raise ResponsesError("this reasoning item's encrypted_content is damaged", param + ".encrypted_content",
                                  "invalid_encrypted_content") from None
-    return ""
+    return visible_summary(item)
 
 
 def _arguments(raw, param) -> dict:
@@ -161,7 +170,7 @@ def _tool_output(item, param):
     return out if isinstance(out, str) else _content(out, param + ".output")
 
 
-def input_messages(req: dict) -> list[dict]:
+def input_messages(req: dict, *, late_system: bool = False) -> list[dict]:
     """`instructions` + `input` -> the chat template's messages."""
     messages = []
     instructions = req.get("instructions")
@@ -242,9 +251,13 @@ def input_messages(req: dict) -> list[dict]:
         elif kind == "additional_tools":
             continue                                # replayed tool declarations; the request's tools are the live set
         elif kind in COMPACTION_ITEMS:
-            skipped_compaction = True
             open_turn = None
             thinking.clear()
+            summary = visible_summary(item)
+            if summary:
+                messages.append({"role": "assistant", "content": summary})
+            else:
+                skipped_compaction = True
         else:
             raise ResponsesError(f"input items of type {kind!r} are not supported", param + ".type",
                                  "unsupported_parameter")
@@ -259,7 +272,7 @@ def input_messages(req: dict) -> list[dict]:
         lead += 1
     if lead > 1:
         messages[:lead] = [{"role": "system", "content": "\n\n".join(m["content"] for m in messages[:lead])}]
-    return _late_system_to_user(messages)
+    return messages if late_system else _late_system_to_user(messages)
 
 
 def _order_tool_results(messages):
@@ -320,7 +333,7 @@ def request_tools(req: dict):
                     raise ResponsesError("custom tool grammar definition and syntax must be strings", param + ".format")
                 description += f"\n\nThe input must follow this {syntax or ''} grammar:\n{defn}"
             params = {"type": "object", "properties": {"input": {"type": "string", "description": "the raw input"}},
-                      "required": ["input"]}
+                      "required": ["input"], "additionalProperties": False}
         tools.append({"name": flat, "description": description, "parameters": params})
         names[flat] = (namespace, name, kind)
 

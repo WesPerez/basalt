@@ -1,6 +1,7 @@
 """The HTTP server and its request handler: routes, authentication, CORS and streaming."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -183,6 +184,19 @@ def make_handler(target: Service | Router):
                     return v
             v = req.get("session_id") if isinstance(req, dict) else None
             return v if isinstance(v, str) and v else None
+
+        def _slot_session(self, req) -> str | None:
+            """Only a scheduling hint. Do not expose a reusable prompt key as a live request identity."""
+            session = self._session_id(req)
+            if session is not None:
+                return session
+            key = req.get("prompt_cache_key") if isinstance(req, dict) else None
+            if isinstance(key, str) and 0 < len(key) <= 1024 and key.strip():
+                return "cache-" + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+            return None
+
+        def _late_system(self) -> bool:
+            return getattr(self.svc.dialect, "late_system", False)
 
         def _pin_session(self) -> bool:
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""
@@ -1094,7 +1108,7 @@ def make_handler(target: Service | Router):
                                                   "and /v1/messages"}})
 
         def _openai(self, req):
-            messages, tools, kw = openai_to_messages(req)
+            messages, tools, kw = openai_to_messages(req, late_system=self._late_system())
             tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # a bad choice is a 400 before streaming
             check_format(req.get("response_format"))
             self.svc.require_grammar(req.get("response_format"))
@@ -1119,8 +1133,8 @@ def make_handler(target: Service | Router):
             cancel = self._client_cancel()
             chunks = primed(self.svc.monitor.capture(
                 openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                              session=self._session_id(req), live=self.live, include_usage=include_usage,
-                              pin_session=self._pin_session()), "openai"), ids)
+                              session=self._slot_session(req), live=self.live, include_usage=include_usage,
+                              pin_session=self._pin_session() and bool(self._session_id(req))), "openai"), ids)
             if not req.get("stream"):
                 return self._json(200, openai_collect(chunks))
             self._sse()
@@ -1158,8 +1172,8 @@ def make_handler(target: Service | Router):
                 yield from asm.start()
                 done = None
                 with closing(self.svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
-                                          session=self._session_id(req), live=self.live,
-                                          pin_session=self._pin_session())) as inference:
+                                          session=self._slot_session(req), live=self.live,
+                                          pin_session=self._pin_session() and bool(self._session_id(req)))) as inference:
                     for kind, x in inference:
                         if kind == "ping":
                             yield None
@@ -1247,10 +1261,11 @@ def make_handler(target: Service | Router):
 
         def _responses_prepare(self, req):
             responses_api.check_request(req)
-            messages = responses_api.input_messages(req)
+            messages = responses_api.input_messages(req, late_system=self._late_system())
             items = req.get("input")
             if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)
-                    and any(item.get("type") in responses_api.COMPACTION_ITEMS for item in items)):
+                    and any(item.get("type") in responses_api.COMPACTION_ITEMS and not responses_api.visible_summary(item)
+                            for item in items)):
                 self.svc.foreign_compaction_noted = True
                 print("[server] warning: /v1/responses skipped compaction history it cannot decode", flush=True)
             tools, names, skipped = responses_api.request_tools(req)
@@ -1587,20 +1602,22 @@ def make_handler(target: Service | Router):
         def _apply_template(self, req):
             """llama.cpp's /apply-template: render the chat template for `messages` (and optional `tools`,
             `reasoning_effort`, `chat_template_kwargs`, etc.) without generating or taking a slot."""
-            messages, tools, kw = openai_to_messages(req)
+            messages, tools, kw = openai_to_messages(req, late_system=self._late_system())
             tools, _ = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)
             prompt = self.svc.render_text(messages, tools, self.svc.thinking_kwargs(kw))[0]
             self._json(200, {"prompt": prompt})
 
         def _count_tokens(self, req):
             """Anthropic's token count: the rendered, tokenized prompt, without running the model."""
-            messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
+            messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked,
+                                                       late_system=self._late_system())
             tools, _ = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # same 400 as the request itself ("none": no tools)
             stop_strings(req)                                 # same 400 as the request itself
             self._json(200, {"input_tokens": len(self.svc.encode_prompt(messages, tools, kw))})
 
         def _anthropic(self, req):
-            messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
+            messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked,
+                                                       late_system=self._late_system())
             tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # "any" / {"type": "tool", "name": N}
             max_new = _checked_max_tokens(req, "max_tokens")           # 0/-1: the rest of the context
             response_format = anthropic_format(req)            # structured outputs

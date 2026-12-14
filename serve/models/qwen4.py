@@ -126,6 +126,7 @@ class Qwen4(Qwen):
     """Qwen4 (`Qwen4-35B-A3B`): the same tool calls as Qwen3.5, thinking written compactly, the effort in the system
     turn (xhigh, high, low or off) and the tool results in their own role."""
     name = "qwen4"
+    late_system = True  # the native encoder accepts system turns throughout a conversation
     uses_template_source = False
     reasoning_close = "</think>"
     reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer.</think>"
