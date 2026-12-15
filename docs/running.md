@@ -180,6 +180,13 @@ no line when it parks (DeepSeek) shows them after its first restore, without evi
 
 ## Parked conversations hold their RAM
 
+Idle slots can move their conversations to RAM outside the regular cache byte budget. To bound these copies,
+set `--conversation-cache-max-process-mib`. A snapshot must fit both the host RAM floor and the engine's remaining
+process budget. Under pressure, the engine can evict older parked conversations. A later turn may need to read its
+prompt again. The process check uses private commit on Windows and RSS on Linux. It applies when admitting
+snapshots, including restores from disk. Leave headroom for other allocations, the API server and temporary buffers.
+The default of zero disables the process check.
+
 The tier `--conversation-cache-mib` parks conversations in is ordinary host memory, and left alone the OS compresses it to swap the
 moment the machine needs room: the resident expert copy is page-locked through the driver and the checkpoint pool is page-locked for
 its device copies, so parked K/V was the one large host region here that reclaim was free to take. On a 59 GiB box serving one

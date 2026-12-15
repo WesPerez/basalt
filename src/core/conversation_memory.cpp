@@ -44,15 +44,23 @@ std::optional<uint64_t> conversation_available_memory() {
 }
 
 Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optional<uint64_t> available,
-                                 uint64_t need, uint64_t floor) {
+                                 uint64_t need, uint64_t floor, uint64_t limit, uint64_t footprint_mib) {
     Admission a;
     a.available = available.value_or(0);
     a.need = need;
     a.floor = floor;
     a.guard_floor = guard_floor;
+    a.limit = limit;
+    if (limit && footprint_mib) {
+        // process_memory reports whole MiB rounded down. Account for the unreported fraction.
+        constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
+        a.footprint = footprint_mib > (top >> 20) ? top : (footprint_mib << 20) | ((1ull << 20) - 1);
+    }
     if (!available) a.check = AdmitCheck::NoTelemetry;
+    else if (limit && !footprint_mib) a.check = AdmitCheck::NoFootprint;
     else if (!guard_ok) a.check = AdmitCheck::BelowGuard;
     else if (!conversation_memory_admit(available, need, floor)) a.check = AdmitCheck::Short;
+    else if (limit && (a.footprint > limit || need > limit - a.footprint)) a.check = AdmitCheck::ProcessLimit;
     return a;
 }
 
@@ -61,6 +69,11 @@ std::string conversation_refusal(const Admission& a) {
     switch (a.check) {
     case AdmitCheck::NoTelemetry:
         return "host RAM telemetry unavailable";
+    case AdmitCheck::NoFootprint:
+        return "engine footprint unavailable";
+    case AdmitCheck::ProcessLimit:
+        return "engine footprint " + mib(a.footprint) + " MiB plus snapshot " + mib(a.need) +
+               " MiB exceeds the " + mib(a.limit) + " MiB process budget for conversation caching";
     case AdmitCheck::BelowGuard:
         return "host free " + mib(a.available) + " MiB is below the RAM guard's " + mib(a.guard_floor) + " MiB floor";
     case AdmitCheck::Short:

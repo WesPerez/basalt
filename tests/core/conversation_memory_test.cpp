@@ -73,6 +73,26 @@ int main() {
               conversation_refusal(shortage) == "host free 8000 MiB < required 10588 MiB (need 6492 MiB + floor 4096 MiB)",
               "short of need plus floor names the free RAM and the required");
         check((bool) conversation_admission(true, 4096 * MiB, 10588 * MiB, 6492 * MiB, 4096 * MiB), "exactly enough admits");
+        const auto limited = [&](uint64_t need, uint64_t used, uint64_t cap = 8192) {
+            return conversation_admission(true, 0, 16384 * MiB, need, 2048 * MiB, cap * MiB, used);
+        };
+        check(limited(0, 0, 0).headroom() == 14336 * MiB, "no process reading needed with the ceiling off");
+        check(limited(0, 0).check == AdmitCheck::NoFootprint, "missing process telemetry fails closed");
+        const auto fit = limited(1023 * MiB + 1, 7168);
+        check(fit && fit.headroom() == 1023 * MiB + 1, "reserve the fractional MiB in a process reading");
+        const auto miss = limited(1023 * MiB + 2, 7168);
+        check(!miss && miss.check == AdmitCheck::ProcessLimit && !miss.headroom(), "one byte past process headroom");
+        check(!miss.fits_after_reclaim(0) && miss.fits_after_reclaim(1), "a reachable process budget allows reclaim");
+        check(!limited(2048 * MiB, 7168).fits_after_reclaim(1024 * MiB), "avoid evicting a cache that cannot help");
+        check(!limited(UINT64_MAX, 1).fits_after_reclaim(UINT64_MAX), "no eviction for an oversized snapshot");
+        check(!limited(1, 0).fits_after_reclaim(UINT64_MAX), "no eviction on missing footprint");
+        check(limited(1, 0, 0).fits_after_reclaim(0), "no extra constraint without a limit");
+        check(conversation_refusal(miss).find("process budget") != std::string::npos, "process pressure is separate from host RAM");
+        check(!limited(0, 8193), "process over ceiling cannot wrap available space");
+        check(!limited(UINT64_MAX, 1) && !limited(1, UINT64_MAX), "reject overflows in either operand");
+        check(limited(0, 1, 65536).headroom() == 14336 * MiB, "host floor applies before a larger process budget");
+        check(conversation_admission(false, MiB, 16384 * MiB, 1, MiB, MiB, 2).check == AdmitCheck::BelowGuard,
+              "host guard wins under concurrent pressure");
     }
     {   // one episode per closed stretch of admission; the total survives it
         RefusalEpisodes e;

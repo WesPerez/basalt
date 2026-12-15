@@ -137,8 +137,10 @@ void Runtime::report_conversations(long long restored, double restored_ms) {
 bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
     uint64_t guard_floor = 0;
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
+    const uint64_t limit = (uint64_t) o.conversation_cache_max_process_mib << 20;
     const basalt::core::Admission a = basalt::core::conversation_admission(
-        guard_ok, guard_floor, basalt::core::conversation_available_memory(), need, floor);
+        guard_ok, guard_floor, basalt::core::conversation_available_memory(), need, floor, limit,
+        limit ? basalt::platform::process_memory().footprint_mib : 0);
     if (verdict) *verdict = a;
     return (bool) a;
 }
@@ -148,13 +150,27 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor) {
     if (capture_admit(need, floor, &why)) return true;
     if (!conversations) return false;
     (void) shed_park_pool();
-    if (!(why.check == basalt::core::AdmitCheck::Short || why.check == basalt::core::AdmitCheck::BelowGuard))
+    if (!(why.check == basalt::core::AdmitCheck::Short || why.check == basalt::core::AdmitCheck::BelowGuard ||
+          why.check == basalt::core::AdmitCheck::ProcessLimit))
         return false;   // (no telemetry is not a shortage: it never sheds)
+    if (why.limit) {
+        basalt::platform::release_free_heap();
+        if (capture_admit(need, floor, &why)) return true;
+        if (!why.fits_after_reclaim(conversations->bytes())) {
+            basalt::log::info("basalt serve", "conversation cache: preserving parked conversations (%s)",
+                              basalt::core::conversation_refusal(why).c_str());
+            return false;
+        }
+    }
     size_t handed = 0;
     const size_t shed = conversations->evict_until_fits(
         [&] {
             basalt::platform::release_free_heap();
-            return capture_admit(need, floor);
+            basalt::core::Admission now;
+            if (capture_admit(need, floor, &now)) return true;
+            return now.check == basalt::core::AdmitCheck::NoTelemetry ||
+                   now.check == basalt::core::AdmitCheck::NoFootprint ||
+                   !now.fits_after_reclaim(conversations->bytes());
         },
         [&] {
             // spilling keeps an evicted park in RAM until the disk tier takes it, and only the RAM guard drains that
@@ -165,8 +181,8 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor) {
                     ++handed;
         });
     if (shed)
-        basalt::log::info("basalt serve", "conversation cache: RAM admission short, shed %zu parked conversation%s (%zu handed to the disk tier) and retried (need %zu MiB plus %llu MiB floor)",
-                          shed, shed == 1 ? "" : "s", handed, (size_t) (need >> 20), (unsigned long long) o.conversation_cache_min_free_mib);
+        basalt::log::info("basalt serve", "conversation cache: RAM admission short, shed %zu parked conversation%s (%zu handed to the disk tier) and retried (%s)",
+                          shed, shed == 1 ? "" : "s", handed, basalt::core::conversation_refusal(why).c_str());
     return capture_admit(need, floor);
 }
 
@@ -177,7 +193,7 @@ uint64_t Runtime::untiered_park_floor() const {
 size_t Runtime::park_recycle_limit(std::optional<size_t> full_segments) {
     basalt::core::Admission room;
     if (!capture_admit(0, untiered_park_floor(), &room)) return 0;
-    const size_t headroom = (size_t) (room.available - room.floor);
+    const size_t headroom = (size_t) room.headroom();
     return full_segments ? std::min(headroom, *full_segments * basalt::core::ConversationBuffer::segment_bytes)
                          : headroom;
 }

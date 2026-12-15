@@ -19,7 +19,7 @@ inline bool conversation_memory_admit(std::optional<uint64_t> available,
 }
 
 /// Which check refused a capture of `need` bytes, with the host RAM available when it was judged.
-enum class AdmitCheck { Admitted, NoTelemetry, BelowGuard, Short };
+enum class AdmitCheck { Admitted, NoTelemetry, BelowGuard, Short, NoFootprint, ProcessLimit };
 
 struct Admission {
     AdmitCheck check = AdmitCheck::Admitted;
@@ -27,12 +27,26 @@ struct Admission {
     uint64_t need = 0;         // the capture's bytes
     uint64_t floor = 0;        // what stays free after it
     uint64_t guard_floor = 0;  // the RAM guard's floor
+    uint64_t footprint = 0;    // upper bound from the last whole-MiB reading
+    uint64_t limit = 0;        // optional process ceiling for snapshot admission
     explicit operator bool() const { return check == AdmitCheck::Admitted; }
+    uint64_t headroom() const {
+        if (!*this || available < floor) return 0;
+        const uint64_t free = available - floor;
+        if (!limit) return free;
+        const uint64_t remaining = footprint < limit ? limit - footprint : 0;
+        return remaining < free ? remaining : free;
+    }
+    bool fits_after_reclaim(uint64_t reclaimable) const {
+        if (!limit) return true;
+        if (!footprint || need >= limit) return false;
+        return footprint <= reclaimable || footprint - reclaimable <= limit - need;
+    }
 };
 
 /// The verdict on a capture: no telemetry, the RAM guard below its floor (`guard_ok` false), or less free than need + floor.
 Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optional<uint64_t> available,
-                                 uint64_t need, uint64_t floor);
+                                 uint64_t need, uint64_t floor, uint64_t limit = 0, uint64_t footprint_mib = 0);
 
 /// The refused verdict in words, with the number that decided: "host free 1228 MiB < required 8192 MiB (need
 /// 4096 MiB + floor 4096 MiB)".

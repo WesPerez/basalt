@@ -409,12 +409,11 @@ public:
         if (!to_ram && !on_disk && keep) {
             if (noted != since) {
                 if (why_disk.empty())
-                    basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM: %zu MiB do not fit in RAM above "
-                                      "the %llu MiB floor", who.c_str(), cell_est >> 20, (unsigned long long) (floor >> 20));
+                    basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM: RAM admission refused %zu MiB",
+                                      who.c_str(), cell_est >> 20);
                 else
-                    basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM: %zu MiB do not fit in RAM above "
-                                      "the %llu MiB floor, and the disk tier does not keep it: %s", who.c_str(),
-                                      cell_est >> 20, (unsigned long long) (floor >> 20), why_disk.c_str());
+                    basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM: RAM admission refused %zu MiB, "
+                                      "and the disk tier does not keep it: %s", who.c_str(), cell_est >> 20, why_disk.c_str());
             }
             noted = since;
             return false;
@@ -1191,7 +1190,7 @@ public:
                                   (double) bytes / 1048576.0, (unsigned long long) (conversations->locked_bytes() >> 20));
         else if (written) std::snprintf(where, sizeof where, "to disk from the session");
         else if (to_disk) std::snprintf(where, sizeof where, "to disk (%.0f MiB)", (double) bytes / 1048576.0);
-        else std::snprintf(where, sizeof where, "%s", on_disk ? "kept on disk only" : keep ? "dropped (RAM below its floor)" : "dropped (below the token minimum)");
+        else std::snprintf(where, sizeof where, "%s", on_disk ? "kept on disk only" : keep ? "dropped (snapshot unavailable)" : "dropped (below the token minimum)");
         basalt::log::info("basalt serve", "KV pool: %s's idle conversation of %lld tokens left VRAM %s in %.0f ms; %s", who.c_str(),
                           (long long) tokens, where, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                           sessions_[0]->kv_pool_line().c_str());
