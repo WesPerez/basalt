@@ -280,7 +280,7 @@ bool Engine::finish_loan_return(bool wait, std::string& e) {
 uint64_t Engine::read_room_wanted(int64_t tokens) {
     if (tokens <= 0 || pf_parts.size() != 1 || !stages.empty() || pf_parts[0].first < 0) return 0;
     static const bool keep_loan = basalt::core::exp_flag("beside_loan", 0) == 1;
-    if (keep_loan) return 0;
+    if (keep_loan || o.kv_growth_mib) return 0;
     PfPart& p = pf_parts[0];
     const basalt::core::OnDevice on(p.dev);
     const int64_t want = serve_loans::one_card_chunks(tokens, read_cap(), true, o.prefill_auto_fit).first;
@@ -378,7 +378,9 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
         // where it lies.  (The loan's guard, `move_routed_below`, needs the adaptive tier's usage table, which does not exist
         // when every expert is resident - the same case in which the card has room.)  One prompt path only: with
         // stages the read is exclusive and lends as idle.
-        if (!keep_loan && (beside_ || rt_.stages.empty()) && rt_.pf_parts.size() == 1) {
+        // A capped pool lends its mapped segments. A concurrent prompt worker cannot sample
+        // the serving thread's live KV and graph counts to admit a separate allocation.
+        if (!keep_loan && !rt_.o.kv_growth_mib && (beside_ || rt_.stages.empty()) && rt_.pf_parts.size() == 1) {
             const basalt::core::OnDevice on_own(p.dev);
             // the exact bytes of this chunk's layout at the ring depth set above (`part_slots` rounds them to slots)
             const uint64_t need = basalt::prefill::Prefill::bytes_needed(rt_.g, *p.ses, want);

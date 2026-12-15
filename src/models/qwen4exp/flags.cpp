@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/options.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -34,6 +35,16 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(args.next("--ple-delay-us"));
     else if (a == "--kv") o.kv = args.next("--kv");
     else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
+    else if (a == "--kv-growth-mib") {
+        const std::string v = args.next("--kv-growth-mib");
+        const auto result = std::from_chars(v.data(), v.data() + v.size(), o.kv_growth_mib);
+        if (result.ec != std::errc{} || result.ptr != v.data() + v.size() ||
+            o.kv_growth_mib < 0 || o.kv_growth_mib > INT32_MAX) {
+            basalt::log::error("basalt", "--kv-growth-mib needs a nonnegative integer within range");
+            code = 2;
+            return true;
+        }
+    }
     else if (a == "--no-capture") o.no_capture = true;
     else if (a == "--no-pool") o.no_pool = true;
     else if (a == "--diag-main-card-bits") basalt::core::diagnostics().main_card_bits = true;
