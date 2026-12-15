@@ -1233,6 +1233,10 @@ add_executable(basalt src/program/generate.cpp
                        src/program/cli/serve.cpp
                        src/program/cli/startup.cpp
                        src/program/cli/gpu.cpp)
+# Track the generated list even when the compiler's include scanner is
+# unavailable (for example localized MSVC /showIncludes output).
+set_property(SOURCE src/program/cli/startup.cpp APPEND PROPERTY OBJECT_DEPENDS
+             "${CMAKE_BINARY_DIR}/generated/engine_flags.inc")
 basalt_ship_to_bin(basalt)
 # the executable links cuBLAS, whose runtime DLL the hosted Windows runner lacks (only the development files are installed),
 # so it cannot start there; the Linux run covers the flag for every platform
