@@ -1277,6 +1277,11 @@ class Service:
         """GET /v1/status: model, context, APIs, activity and last timings, for clients that poll status."""
         with self.status_lock:
             s = dict(self.status)
+            # Engine waiters are already in live_reqs. Only add the HTTP
+            # admission queue here. Single-request backends use the busy flag.
+            active = len(self.live_reqs) or int(bool(s.get("busy")))
+            in_flight = active + int(s.get("queued") or 0)
+            requests = self.requests_done + in_flight
             last_t, last_at = (dict(self.last_timings) if self.last_timings else None), self.last_request_at
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "static": {}}
         gpus, gpus_static = (tel.get("now") or {}).get("gpus") or [], (tel.get("static") or {}).get("gpus") or []
@@ -1286,7 +1291,7 @@ class Service:
         def scaled(v, unit, digits=0):
             return round(v / unit, digits) if isinstance(v, (int, float)) else None
 
-        busy, ctx = bool(s.get("busy")), self.engine.max_context
+        ctx = self.engine.max_context
         images = self.vision is not None
         return {
             "service": "basalt", "model": self.model,
@@ -1306,7 +1311,7 @@ class Service:
                             **self.scheduler()},
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
-            "activity": {"requests": self.requests_done + int(busy), "in_flight": int(busy) + int(s.get("queued") or 0),
+            "activity": {"requests": requests, "in_flight": in_flight,
                          "last_request_at": int(last_at) if last_at else None},
             "last_timings": last_t,
             "vram": dict((getattr(self.engine, "info", {}) or {}).get("vram") or {},
