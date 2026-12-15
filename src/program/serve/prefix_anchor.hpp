@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <string>
 #include <string_view>
 #include <vector>
 
@@ -28,9 +27,6 @@ inline bool respell_before_media(const HeldMeet& meet, int64_t media_start) {
     return meet.respelled() && (media_start < 0 || meet.resume <= media_start);
 }
 
-/// The held ids past the common prefix that may be respelled: a reply's worth.
-constexpr int64_t kRespellMax = 1 << 17;
-
 /// `bytes(id)` is the raw bytes a token stands for (empty when it has none). An exact prefix meets a prompt only when it is
 /// shorter than it: the prompt's last token always starts the first window. With `respell` false only an exact
 /// prefix meets the prompt.
@@ -39,36 +35,33 @@ HeldMeet meet_held(const int32_t* prompt, int64_t n, const int32_t* held, int64_
     if (h < 1 || n < 1) return {};
     const int64_t k = std::mismatch(held, held + std::min(h, n), prompt).first - held;
     if (k == h) return h < n ? HeldMeet{h, h, true} : HeldMeet{};
-    if (!respell || k == 0 || h - k > kRespellMax) return {};
+    if (!respell || k == 0) return {};
     int64_t i = k, j = k;
-    std::string want;
+    // A split in an early turn can precede the entire remaining history. Compare it in place.
+    size_t hi = 0, pj = 0;
     while (i < h) {
-        if (bytes(held[i]).empty()) {
-            // An id without bytes (e.g. a chat-template turn marker): match by exact id so a respelled reply
-            // from an earlier turn stays matched across subsequent turns.
-            if (j >= n || prompt[j] != held[i]) return {};
+        if (j >= n) return {};
+        if (!hi && !pj && held[i] == prompt[j]) {
             ++i;
             ++j;
             continue;
         }
-        want.clear();
-        while (i < h) {
-            const std::string_view b = bytes(held[i]);
-            if (b.empty()) break;
-            want.append(b);
+        const std::string_view a = bytes(held[i]), b = bytes(prompt[j]);
+        if (a.empty() || b.empty()) return {};   // markers must match by id at a token boundary
+        const size_t take = std::min(a.size() - hi, b.size() - pj);
+        if (a.compare(hi, take, b.data() + pj, take) != 0) return {};
+        hi += take;
+        pj += take;
+        if (hi == a.size()) {
             ++i;
+            hi = 0;
         }
-        size_t got = 0;
-        while (got < want.size() && j < n) {
-            const std::string_view piece = bytes(prompt[j]);
-            if (piece.empty() || piece.size() > want.size() - got || want.compare(got, piece.size(), piece) != 0)
-                return {};
-            got += piece.size();
+        if (pj == b.size()) {
             ++j;
+            pj = 0;
         }
-        if (got != want.size()) return {};
     }
-    if (j >= n) return {};
+    if (pj || j >= n) return {};
     return {h, j, false};
 }
 
