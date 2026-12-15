@@ -429,9 +429,10 @@ public:
                     basalt::log::warn("basalt serve", "%s's idle conversation stays in VRAM (%s)", who.c_str(), se.c_str());
                     return false;
                 }
-                if (!basalt::core::conversation_memory_admit(basalt::core::conversation_available_memory(), 0, floor)) {
-                    basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM: RAM below the %llu MiB floor "
-                                      "after its capture", who.c_str(), (unsigned long long) (floor >> 20));
+                basalt::core::Admission after;
+                if (!capture_admit(0, floor, &after)) {
+                    basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM after capture: %s",
+                                      who.c_str(), basalt::core::conversation_refusal(after).c_str());
                     return false;
                 }
                 image.checkpoints = std::move(cks);

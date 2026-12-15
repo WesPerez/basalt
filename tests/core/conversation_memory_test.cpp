@@ -49,6 +49,20 @@ int main() {
     // The provider must yield a reading wherever the test runs: an unknown reading disables
     // parking, so a probe dead on this OS fails here rather than silently in a serve run.
     check(available.has_value(), "provider returns a reading on this OS");
+    {
+        const auto with_commit = [](std::optional<uint64_t> free) {
+            return conversation_admission(true, 0, 1000, 40, 100, 0, 0, 60, free);
+        };
+        check(with_commit(100).headroom() == 40, "exact commit fits and caps recycled bytes");
+        check(with_commit(99).check == AdmitCheck::CommitLimit, "commit one byte short");
+        check(with_commit(59).headroom() == 0, "commit subtraction cannot wrap");
+        check(with_commit({}).check == AdmitCheck::NoCommit, "unknown commit fails closed");
+        check(!with_commit(0).can_evict(UINT64_MAX, false), "avoid evicting unrelated history on commit pressure");
+        check(conversation_refusal(with_commit(0)).find("system commit") != std::string::npos,
+              "commit failure distinct from physical RAM");
+        check(conversation_admission(true, 0, 1000, 40, 100, 0, 0, 0, 0).headroom() == 900,
+              "disabled commit gate leaves original RAM policy");
+    }
     // Admit reads only the bytes it is handed, so the same values decide the same on both OSes.
     // Push this OS's own reading through the park arithmetic at its exact bounds; those bounds
     // checks read the value, so they run only when the provider gave one.

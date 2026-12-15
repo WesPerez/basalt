@@ -1,5 +1,6 @@
 // src/platform/memory.cpp - see include/basalt/platform/memory.hpp.
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/commit.hpp"
 #include "basalt/platform/process.hpp"
 #include "basalt/platform/working_set.hpp"
 
@@ -1303,6 +1304,17 @@ bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint6
 
 
 // ---------------------------------------------------------------------------------------------------- host regions
+
+std::optional<uint64_t> available_commit() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return {};
+    return ms.ullAvailPageFile;
+#else
+    return UINT64_MAX;
+#endif
+}
 
 #if !defined(_WIN32)
 std::string commit_headroom_note() { return {}; }

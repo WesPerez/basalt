@@ -107,6 +107,7 @@ void usage() {
                  "  --conversation-cache-slots N  --serve: at most N parked conversations (default 4)\n"
                  "  --conversation-cache-min-free-mib N  --serve: physical RAM floor when parking (default 2560)\n"
                  "  --conversation-cache-max-process-mib N  --serve: engine footprint ceiling for snapshot admission (default 0, off)\n"
+                 "  --conversation-cache-min-commit-mib N  --serve: Windows commit reserve after parking (default 0, off)\n"
                  "  --ram-reserve-mib N  RAM left free for the rest of the system (default 2048); the expert tiers leave\n"
                  "                       it and the --serve RAM guard holds it (0 = keep nothing, guard off)\n"
                  "  --conversation-cache-min-tokens N  --serve: park only conversations of at least N tokens (default 0 = park every one)\n"

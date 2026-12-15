@@ -169,6 +169,7 @@ struct CommonOptions {
     int conversation_cache_slots = 4;
     int64_t conversation_cache_min_free_mib = 2560;
     int64_t conversation_cache_max_process_mib = 0;  ///< Optional process footprint ceiling for snapshot admission.
+    int64_t conversation_cache_min_commit_mib = 0;   ///< Windows commit charge reserved after parking.
     int conversation_cache_min_tokens = 0;   ///< --serve: park only conversations of at least N tokens (0 = park every one)
     /// --serve: the disk tier stores only conversations of at least N tokens (-1 = the model's own floor)
     int conversation_cache_disk_min_tokens = -1;

@@ -5,6 +5,7 @@
 #include "basalt_git.h"
 #include "basalt_version.h"
 #include "basalt/platform/cpu.hpp"
+#include "basalt/platform/commit.hpp"
 #include "basalt/platform/memory.hpp"
 
 namespace basalt::program::serve {
@@ -138,9 +139,11 @@ bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admissi
     uint64_t guard_floor = 0;
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
     const uint64_t limit = (uint64_t) o.conversation_cache_max_process_mib << 20;
+    const uint64_t reserve = (uint64_t) o.conversation_cache_min_commit_mib << 20;
     const basalt::core::Admission a = basalt::core::conversation_admission(
         guard_ok, guard_floor, basalt::core::conversation_available_memory(), need, floor, limit,
-        limit ? basalt::platform::process_memory().footprint_mib : 0);
+        limit ? basalt::platform::process_memory().footprint_mib : 0,
+        reserve, reserve ? basalt::platform::available_commit() : std::nullopt);
     if (verdict) *verdict = a;
     return (bool) a;
 }
