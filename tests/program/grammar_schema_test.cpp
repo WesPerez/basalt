@@ -218,6 +218,10 @@ static void test_text_unions() {
               !call_ok(choices, head + "\"deleted\"" + tail) && !call_ok(choices, head + "other" + tail));
     }
     // not a plain string: stays the JSON value
+    auto bounded = tool(R"({"anyOf":[{"type":"string","maxLength":5},{"type":"object"}]})");
+    CHECK(bounded && !pre(bounded, head + "notes/x.txt"));
+    auto choices_only = tool(R"({"anyOf":[{"type":"string","enum":["ok"]},{"type":"object"}]})");
+    CHECK(choices_only && !pre(choices_only, head + "other"));
     for (const char* form : {R"({"anyOf":[{"type":"string"},{"type":"integer"}]})",
                              R"({"anyOf":[{"type":"integer"},{"type":"null"}]})",
                              R"({"anyOf":[{"type":"string","enum":["a","b"]},{"type":"null"}]})",
@@ -1125,6 +1129,16 @@ static void test_mixed_union_and_param_close_exclusion() {
                 "additionalProperties": false
             }
         }])";
+        set_test_tool_form();
+        auto xml = Grammar::parse(tool_call_gbnf(send_msg, ToolGrammarOptions{}, err), err);
+        const std::string head = "<tool_call>\n<function=SendMessage>\n<parameter=to>\nalice\n</parameter>\n<parameter=message>\n";
+        const std::string tail = "\n</parameter>\n</function>\n</tool_call>";
+        CHECK(xml && call_ok(xml, head + "hello\nworld" + tail));
+        CHECK(xml && call_ok(xml, head + R"({"type":"shutdown_response","request_id":"r1","approve":true})" + tail));
+        CHECK(xml && !pre(xml, head + "bad </parameter> extra"));
+        CHECK(xml && !call_ok(xml, head + R"({"type":"shutdown_response"})" + tail));
+        CHECK(xml && call_ok(xml, head + R"("{quoted text}")" + tail));
+        set_tool_form(ds);
         auto g = Grammar::parse(tool_call_gbnf(send_msg, ToolGrammarOptions{}, err), err);
         CHECK(g);
         if (g) {

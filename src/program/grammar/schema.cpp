@@ -187,7 +187,34 @@ std::vector<std::string> string_choice_union(const JsonValue& schema) {
     return choices;
 }
 
-// Splits plain-string branches out of a parameter schema for tool forms whose text and JSON delimiters differ.
+// Shared delimiters distinguish object values by their opening brace. Only an unbounded
+// string may use this spelling, and every other alternative must be an object.
+bool text_or_object(const JsonValue& node, bool& text, bool& object, int depth = 0) {
+    if (depth > 32 || !node.is(Type::Object)) return false;
+    if (const auto* ty = node.get("type")) {
+        if (!ty->is(Type::String)) return false;
+        if (ty->s == "object") {
+            object = true;
+            return true;
+        }
+        if (ty->s != "string") return false;
+        for (const auto& m : node.members)
+            if (m.first != "type" && m.first != "title" && m.first != "description") return false;
+        text = true;
+        return true;
+    }
+    const char* keyword = node.get("anyOf") ? "anyOf" : "oneOf";
+    const auto* u = node.get(keyword);
+    if (!u || !u->is(Type::Array) || u->items.empty()) return false;
+    for (const auto& m : node.members)
+        if (m.first != keyword && m.first != "title" && m.first != "description")
+            return false;
+    for (const auto& b : u->items)
+        if (!text_or_object(b, text, object, depth + 1)) return false;
+    return true;
+}
+
+// Splits plain-string branches out of a parameter schema.
 // Sets `has_text` when at least one unconstrained string branch is found, and returns true with `out` holding
 // the remaining non-text JSON branches (false when no JSON branch remains).
 bool split_text_branches(const JsonValue* node, const JsonValue* root, bool& has_text, JsonValue& out,
@@ -484,7 +511,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
     }
     SchemaConverter c;
     if (!form.json_args) c.set_excluded_string_tag(form.text_end);
-    std::string text_rule;
+    std::string text_rule, shared_text;
     std::vector<std::string> fns;
     for (size_t ti = 0; ti < tools.items.size(); ++ti) {
         const JsonValue* tool = &tools.items[ti];
@@ -560,7 +587,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
                 }
                 const JsonValue* ty = ps && ps->is(Type::Object) ? ps->get("type") : nullptr;
                 const JsonValue* en = ps && ps->is(Type::Object) ? ps->get("enum") : nullptr;
-                bool raw = false, mixed_split = false;
+                bool raw = false, mixed_split = false, text_alt = false, object_alt = false;
                 std::string value;
                 JsonValue json_rest;
                 const JsonValue* json_schema = ps;
@@ -602,12 +629,21 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
                     raw = true;
                 } else if (text_union(ps, params)) {
                     raw = true;
+                } else if (!form.text_end.empty() && text_or_object(*ps, text_alt, object_alt) && text_alt && object_alt) {
+                    mixed_split = true;
                 } else if (!ty && !typed) {
                     raw = true;
                 }
                 if ((raw || mixed_split) && value.empty()) {
                     if (text_rule.empty()) text_rule = add_free_text(c, form.text_end);
                     if (raw) value = text_rule;
+                }
+                // A leading brace or double quote still selects the original JSON grammar.
+                if (mixed_split && !split_mids && shared_text.empty()) {
+                    const std::string first = utf8_chars(form.text_end).front();
+                    const std::string marker = first.size() == 1 ? hex_escape((unsigned char) first[0]) : first;
+                    shared_text = c.add_rule("shared-text", R"("" | [^\x7b\x22\x20\x09\x0a\x0d)" + marker +
+                        "] " + text_rule + (first == form.text_end ? "" : " | " + literal(first) + " free-text-1"));
                 }
                 if (!raw) {
                     try {
@@ -626,7 +662,8 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
                 const std::string& pclose = raw ? tclose : form.param_close;
                 const std::string item_rule =
                     mixed_split
-                        ? "(" + literal(form.param_open + m.first + form.param_mid_text) + " " + text_rule + " " + literal(tclose) +
+                        ? "(" + literal(form.param_open + m.first + form.param_mid_text) + " " +
+                              (split_mids ? text_rule : shared_text) + " " + literal(tclose) +
                               " | " + literal(form.param_open + m.first + form.param_mid_value) + " " + value + " " +
                               literal(form.param_close) + ")"
                         : literal(form.param_open + m.first + (raw ? form.param_mid_text : form.param_mid_value)) + " " + value + " " +
