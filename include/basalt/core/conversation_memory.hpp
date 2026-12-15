@@ -42,6 +42,13 @@ struct Admission {
         if (!footprint || need >= limit) return false;
         return footprint <= reclaimable || footprint - reclaimable <= limit - need;
     }
+    // A voluntary move can leave its source in VRAM. Replacing an existing RAM snapshot
+    // in that case loses a conversation even though both fit where they already are.
+    bool can_evict(uint64_t reclaimable, bool voluntary) const {
+        if (check == AdmitCheck::NoTelemetry || check == AdmitCheck::NoFootprint) return false;
+        if (voluntary && check == AdmitCheck::ProcessLimit) return false;
+        return fits_after_reclaim(reclaimable);
+    }
 };
 
 /// The verdict on a capture: no telemetry, the RAM guard below its floor (`guard_ok` false), or less free than need + floor.

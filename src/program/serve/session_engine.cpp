@@ -1116,7 +1116,7 @@ public:
         bool to_ram = keep && capture_admit(est - std::min(est, warm_credit) + park_prefault_inflight_bytes(), floor);
         if (keep && !to_ram) {
             shed_park_pool();
-            to_ram = capture_admit_shedding(est + park_prefault_inflight_bytes(), floor);
+            to_ram = capture_admit_shedding(est + park_prefault_inflight_bytes(), floor, yield);
         }
         size_t bytes = 0;
         if (to_ram) {
@@ -1170,9 +1170,9 @@ public:
             double& noted = b >= 0 ? bs[(size_t) b].park_noted : solo_park_noted;
             const double since = b >= 0 ? bs[(size_t) b].idle_busy : solo_idle_busy;
             if (noted != since)
-                basalt::log::info("basalt serve", "KV pool: %s's idle conversation of %lld tokens stays in VRAM: neither RAM (%zu MiB "
-                                  "above the %llu MiB floor) nor the disk tier keeps it; %s", who.c_str(), (long long) tokens,
-                                  est >> 20, (unsigned long long) (floor >> 20), sessions_[0]->kv_pool_line().c_str());
+                basalt::log::info("basalt serve", "KV pool: %s's idle conversation of %lld tokens stays in VRAM: no tier "
+                                  "took its %zu MiB snapshot; %s", who.c_str(), (long long) tokens,
+                                  est >> 20, sessions_[0]->kv_pool_line().c_str());
             noted = since;
             return false;
         }

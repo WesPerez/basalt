@@ -145,7 +145,7 @@ bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admissi
     return (bool) a;
 }
 
-bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor) {
+bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, bool voluntary) {
     basalt::core::Admission why;
     if (capture_admit(need, floor, &why)) return true;
     if (!conversations) return false;
@@ -156,7 +156,7 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor) {
     if (why.limit) {
         basalt::platform::release_free_heap();
         if (capture_admit(need, floor, &why)) return true;
-        if (!why.fits_after_reclaim(conversations->bytes())) {
+        if (!why.can_evict(conversations->bytes(), voluntary)) {
             basalt::log::info("basalt serve", "conversation cache: preserving parked conversations (%s)",
                               basalt::core::conversation_refusal(why).c_str());
             return false;
@@ -168,9 +168,7 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor) {
             basalt::platform::release_free_heap();
             basalt::core::Admission now;
             if (capture_admit(need, floor, &now)) return true;
-            return now.check == basalt::core::AdmitCheck::NoTelemetry ||
-                   now.check == basalt::core::AdmitCheck::NoFootprint ||
-                   !now.fits_after_reclaim(conversations->bytes());
+            return !now.can_evict(conversations->bytes(), voluntary);
         },
         [&] {
             // spilling keeps an evicted park in RAM until the disk tier takes it, and only the RAM guard drains that

@@ -182,7 +182,9 @@ no line when it parks (DeepSeek) shows them after its first restore, without evi
 
 Idle slots can move their conversations to RAM outside the regular cache byte budget. To bound these copies,
 set `--conversation-cache-max-process-mib`. A snapshot must fit both the host RAM floor and the engine's remaining
-process budget. Under pressure, the engine can evict older parked conversations. A later turn may need to read its
+process budget. If only the process budget is short, an optional move to free expert space leaves the idle KV
+on the card instead of evicting another parked conversation from RAM. A required move to serve a request or
+pressure on host RAM can still evict older parked conversations. A later turn may need to read its
 prompt again. The process check uses private commit on Windows and RSS on Linux. It applies when admitting
 snapshots, including restores from disk. Leave headroom for other allocations, the API server and temporary buffers.
 The default of zero disables the process check.

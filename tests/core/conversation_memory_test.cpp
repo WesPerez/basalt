@@ -83,6 +83,11 @@ int main() {
         const auto miss = limited(1023 * MiB + 2, 7168);
         check(!miss && miss.check == AdmitCheck::ProcessLimit && !miss.headroom(), "one byte past process headroom");
         check(!miss.fits_after_reclaim(0) && miss.fits_after_reclaim(1), "a reachable process budget allows reclaim");
+        check(miss.can_evict(1, false) && !miss.can_evict(1, true), "only a required move may displace a park for process space");
+        check(!miss.can_evict(0, false), "even a required move must be able to fit");
+        check(shortage.can_evict(0, true), "a physical shortage still allows reclaim");
+        check(!conversation_admission(true, 0, {}, 1, 0).can_evict(UINT64_MAX, false), "missing host reading preserves parks");
+        check(!limited(0, 0).can_evict(UINT64_MAX, true), "no eviction on missing process reading");
         check(!limited(2048 * MiB, 7168).fits_after_reclaim(1024 * MiB), "avoid evicting a cache that cannot help");
         check(!limited(UINT64_MAX, 1).fits_after_reclaim(UINT64_MAX), "no eviction for an oversized snapshot");
         check(!limited(1, 0).fits_after_reclaim(UINT64_MAX), "no eviction on missing footprint");
