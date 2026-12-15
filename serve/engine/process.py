@@ -380,6 +380,9 @@ class ProcessEngine:
         self.log_path = log
         if "slot_cv" not in self.__dict__:               # restart() wakes waiters even when the start failed
             self.slot_cv = threading.Condition()
+            self.kv_pending = []
+            self.kv_active = {}
+            self.kv_admit = os.getenv("BASALT_KV_ADMISSION") == "1"
         with self.slot_cv:
             self.proc = None
         self.pump, self.err_pump, self.log = None, None, None
@@ -1528,6 +1531,41 @@ class ProcessEngine:
             return (sum(1 for b in self.slot_busy if not b) >= free and
                     any(e[0] * 2 <= plen for e in self.wait_lens))
 
+    def _kv_enter(self, key, prompt, limit, cancel, held):
+        """Reserve prompt cells and a bounded decode margin before taking control.
+        A solitary request always reaches the engine for exact capacity checks.
+        Never yield a heartbeat while holding the slot condition.
+        """
+        cost = prompt + min(limit, 4096)
+        with self.slot_cv:
+            self.kv_pending.append(key)
+        try:
+            while not cancel.is_set():
+                with self.slot_cv:
+                    cap = int(self.info.get("elastic_kv_ceiling") or 0)
+                    fits = not cap or not self.kv_active or sum(self.kv_active.values()) + cost <= cap
+                    if fits and self.kv_pending[0] is key:
+                        self.kv_active[key] = cost
+                        return True
+                    if held["handle"] is None:
+                        if self.slot_cv.wait(timeout=1):
+                            continue
+                if held["handle"] is not None:
+                    if held["gen"] == self.gen and self.alive():
+                        self._send(f"PFREE {held['handle']}")
+                    held["handle"] = None
+                yield None
+            return False
+        finally:
+            with self.slot_cv:
+                self.kv_pending.remove(key)
+                self.slot_cv.notify_all()
+
+    def _kv_leave(self, key):
+        with self.slot_cv:
+            self.kv_active.pop(key, None)
+            self.slot_cv.notify_all()
+
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
                          pin_session=False):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
@@ -1540,15 +1578,26 @@ class ProcessEngine:
         self._reset_read()
         self._reset_windows()
         handle, n = self._hold_prompt(ids, embeddings)
+        gate = object() if getattr(self, "kv_admit", False) and self.info.get("elastic_kv_ceiling") else None
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
         try:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
+            if gate is not None:
+                # Waiting requests cannot keep a handle indefinitely. Release
+                # it before waiting, then resend only if admission was delayed.
+                if not (yield from self._kv_enter(gate, n, int(max_new), cancel, held)):
+                    return
+                if held["handle"] is None:
+                    handle, n = self._hold_prompt(ids, embeddings)
+                    held.update(handle=handle, gen=self.gen)
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session)
         finally:
-            if held["gen"] == self.gen and self.alive():
+            if gate is not None:
+                self._kv_leave(gate)
+            if held["handle"] is not None and held["gen"] == self.gen and self.alive():
                 try:
                     self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
                 except EngineDied:
@@ -2061,7 +2110,7 @@ class ProcessEngine:
     def queue_depth(self) -> int:
         """Requests waiting for the engine or a free slot."""
         with self.slot_cv:
-            return self.waiting + len(self.admission)
+            return self.waiting + len(self.admission) + len(getattr(self, "kv_pending", ()))
 
     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False,
                   turns=()) -> int | None:

@@ -435,7 +435,7 @@ class ParallelService(unittest.TestCase):
         self.assertEqual(self.chat("hello")["choices"][0]["message"]["content"], "ok, done.")
         freed = Path(str(self.log) + ".free")
         deadline = time.time() + 10
-        while not freed.exists() and time.time() < deadline:
+        while (not freed.exists() or not freed.stat().st_size) and time.time() < deadline:
             time.sleep(0.02)
         self.assertEqual(freed.read_text().split(), ["PFREE"])
         self.assertEqual([x.split()[0] for x in self.log.read_text().splitlines()], ["GEN"])
