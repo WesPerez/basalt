@@ -65,6 +65,10 @@ not use the hint to cancel a request, trigger Answer Now or pin an exclusive slo
 With several slots, a request that names its session goes to the slot that session's conversation sits in, so the next turn continues
 the K/V already there. A text turn that omits the previous reply's thinking still prefers its session's slot when it
 keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
+When a shared head covers less than half an idle history and does not reach its latest turn, it gives that slot
+no preference over an empty or older slot. A cancelled turn can still reuse its checkpoint. An anonymous request
+releases the previous owner's affinity when it takes a slot. If pool pressure leaves a parked conversation with
+just its system checkpoint, other conversations may borrow that checkpoint without discarding the live history.
 The session is the first of these headers that is set, then the request body's `session_id`: `x-llm-flow-id`,
 `x-claude-code-session-id`, `x-session-id`, `x-session-affinity`, `x-grok-conv-id`, `x-grok-session-id`. A request with none picks a
 slot by the longest shared prefix, then the least recently used. A session may hold several slots: a client may send one session id for a

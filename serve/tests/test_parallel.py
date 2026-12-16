@@ -350,6 +350,33 @@ class PickSlot(unittest.TestCase):
         e.claim_slot(0, "s1")
         self.assertEqual(e.pick_slot([6700, 0, 0], 6750, "s1"), 1)
 
+    def test_a_tool_root_does_not_displace_a_long_history(self):
+        e = self.engine(3)
+        e.slot_held = [8529, 109583, 146585]
+        e.slot_used = [0.0, 2.0, 1.0]
+        for b in range(3):
+            e.claim_slot(b, str(b))
+        # With every slot owned, recycle the oldest one, even if the others share a tool list.
+        self.assertEqual(e.pick_slot([0, 2343, 2343], 156589, "3"), 0)
+        e.slot_held[0] = 0
+        self.assertEqual(e.pick_slot([0, 2343, 2343], 156589, "3"), 0)
+        self.assertEqual(e.pick_slot([0, 2343, 146585], 146643, "2"), 2)
+        self.assertEqual(e.pick_slot([0, 2343, 2343], 156589, "1", turns={1}), 1)
+        self.assertEqual(e.pick_slot([0, 2343, 2343], 156589, "2", pin_session=True), 2)
+        e.slot_owner.clear()
+        self.assertEqual(e.pick_slot([0, 2343, 2343], 156589), 0)
+        e.slot_busy[0] = True
+        self.assertEqual(e.pick_slot([0, 2343, 2343], 156589), 2)
+
+    def test_anonymous_replacement_releases_the_old_owner(self):
+        e = self.engine(2)
+        e.claim_slot(0, "first")
+        e.claim_slot(1, "second")
+        e.claim_slot(0, None)
+        self.assertEqual(e.slot_owner, {1: "second"})
+        e.slot_busy[0] = True
+        self.assertEqual(e.pick_slot([0, 0], 500, "first", pin_session=True), 1)
+
     def test_a_cancelled_slot_reuses_its_checkpoint(self):
         e = self.engine(3)
         e.slot_held = [400, 0, 400]                 # below SHARED_HEAD_MIN: slot 0 ended cancelled, slot 2 ended normally

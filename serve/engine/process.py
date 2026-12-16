@@ -137,8 +137,7 @@ ENGINE_SILENCE_S = 300.0
 # afterwards a chunk may take PP_SLACK x the previous one's time.
 PP_CHUNK_MAX = 32768
 SLOT_MARGIN = 8       # tokens the engine keeps free in a slot's context beyond prompt and answer
-# A prompt that shares at least this many tokens with an idle slot's conversation (up to a checkpoint, as a common
-# system prompt) goes to that slot rather than an empty one, though it does not continue all the slot holds.
+# Minimum overlap for preferring a shared head, subject to the cost of displacing the rest of the idle history.
 SHARED_HEAD_MIN = 1024
 PP_FLOOR_TOK_S = 50.0
 PP_SLACK = 3.0
@@ -2208,6 +2207,10 @@ class ProcessEngine:
             # a start the prompt shares with a slot's idle conversation without continuing all of it (a system prompt
             # both start with, or a cancelled turn's checkpoint after the client drops the aborted reply)
             m = meet[b]
+            # A tool list can be thousands of tokens long but common to unrelated agents. If reusing it
+            # would displace more history than it saves, leave the slot in the ordinary empty/LRU order.
+            if m * 2 < self.slot_held[b] and b not in turns and not is_cancelled(b):
+                return 0
             return m if 0 < m < size and (m >= SHARED_HEAD_MIN or is_cancelled(b)) else 0
 
         def best(pool: list[int]) -> int:
@@ -2234,6 +2237,7 @@ class ProcessEngine:
         keeps every slot it took: its agents' conversations may run in several at once."""
         self.slot_thread[slot] = threading.get_ident()
         if session is None:
+            self.slot_owner.pop(slot, None)
             return
         self.slot_owner[slot] = session
 
