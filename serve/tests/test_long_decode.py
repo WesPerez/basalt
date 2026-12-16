@@ -134,6 +134,14 @@ class Admission(unittest.TestCase):
             next(self.g)
         self.assertEqual(self.t.waiting, 0)
         self.assertEqual(self.e.queue_depth(), 0)
+        self.assertIsNone(self.held["handle"])
+
+    def test_already_released_prompt_is_not_freed_again(self):
+        self.held["handle"] = None
+        self.assertIsNone(next(self.g))
+        self.e._send.assert_not_called()
+        self.stop.set()
+        self.finish(False)
 
     def test_recovery(self):
         self.begin()

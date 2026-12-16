@@ -1563,9 +1563,9 @@ class ProcessEngine:
             tracker.delays += 1
             tracker.waiting += 1
         try:
-            if held["gen"] == self.gen and self.alive():
-                self._send(f"PFREE {held['handle']}")
-                held["handle"] = None
+            if held["handle"] is not None and held["gen"] == self.gen and self.alive():
+                handle, held["handle"] = held["handle"], None
+                self._send(f"PFREE {handle}")
             yield None
             with self.slot_cv:
                 while not cancel.is_set() and self.long_decode is tracker and self.alive():
