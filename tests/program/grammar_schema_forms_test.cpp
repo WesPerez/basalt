@@ -318,6 +318,16 @@ void test_mixed_union_and_param_close_exclusion() {
                 "additionalProperties": false
             }
         }])";
+        set_test_tool_form();
+        auto xml = Grammar::parse(tool_call_gbnf(send_msg, ToolGrammarOptions{}, err), err);
+        const std::string head = "<tool_call>\n<function=SendMessage>\n<parameter=to>\nalice\n</parameter>\n<parameter=message>\n";
+        const std::string tail = "\n</parameter>\n</function>\n</tool_call>";
+        CHECK(xml && call_ok(xml, head + "hello\nworld" + tail));
+        CHECK(xml && call_ok(xml, head + R"({"type":"shutdown_response","request_id":"r1","approve":true})" + tail));
+        CHECK(xml && !pre(xml, head + "bad </parameter> extra"));
+        CHECK(xml && !call_ok(xml, head + R"({"type":"shutdown_response"})" + tail));
+        CHECK(xml && call_ok(xml, head + R"("{quoted text}")" + tail));
+        set_tool_form(ds);
         auto g = Grammar::parse(tool_call_gbnf(send_msg, ToolGrammarOptions{}, err), err);
         CHECK(g);
         if (g) {

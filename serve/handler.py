@@ -1,6 +1,7 @@
 """The HTTP server and its request handler: routes, authentication, CORS and streaming."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -170,6 +171,19 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return v
             v = req.get("session_id") if isinstance(req, dict) else None
             return v if isinstance(v, str) and v else None
+
+        def _slot_session(self, req) -> str | None:
+            """Only a scheduling hint. Do not expose a reusable prompt key as a live request identity."""
+            session = self._session_id(req)
+            if session is not None:
+                return session
+            key = req.get("prompt_cache_key") if isinstance(req, dict) else None
+            if isinstance(key, str) and 0 < len(key) <= 1024 and key.strip():
+                return "cache-" + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+            return None
+
+        def _late_system(self) -> bool:
+            return getattr(self.svc.dialect, "late_system", False)
 
         def _pin_session(self) -> bool:
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""

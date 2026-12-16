@@ -16,7 +16,7 @@ from serve.frontend import ChatTemplate  # noqa: E402
 from serve.api.responses import (ENCRYPTED_PREFIX, ResponsesError, input_messages, request_tools,  # noqa: E402
                              allowed_tool_choice, template_kwargs, text_format)
 from serve.engine.mock import MockEngine  # noqa: E402
-from serve.handler import serve  # noqa: E402
+from serve.handler import make_handler, serve  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 
@@ -32,6 +32,44 @@ TOOLS = [{"type": "function", "name": "exec_command", "description": "Runs a com
 
 # ------------------------------------------------------------------------------------------------ parsing
 class Parsing(unittest.TestCase):
+    def test_readable_summary_stays_in_history_at_its_own_role(self):
+        summary = [{"type": "summary_text", "text": "one"}, {"type": "text", "text": "two"}]
+        messages = input_messages({"input": [
+            {"type": "context_compaction", "encrypted_content": "opaque", "summary": summary},
+            {"role": "user", "content": "next"},
+            {"type": "reasoning", "summary": summary},
+            {"role": "assistant", "content": "answer"}]})
+        self.assertEqual(messages, [{"role": "assistant", "content": "one\ntwo"},
+                                    {"role": "user", "content": "next"},
+                                    {"role": "assistant", "content": "answer", "reasoning_content": "one"}])
+
+    def test_only_opted_in_templates_keep_developer_roles_mid_turn(self):
+        req = {"input": [{"role": "user", "content": "hi"}, {"role": "developer", "content": "context"}]}
+        self.assertEqual(input_messages(req)[1]["role"], "user")
+        self.assertEqual(input_messages(req, late_system=True)[1]["role"], "system")
+
+    def test_custom_tool_receives_only_its_raw_input(self):
+        tools, _, _ = request_tools({"tools": [{"type": "custom", "name": "patch"}]})
+        self.assertIs(tools[0]["parameters"]["additionalProperties"], False)
+
+    def test_cache_key_is_only_a_slot_hint(self):
+        tok = ByteTokenizer()
+        handler = make_handler(Service(MockEngine(tok, ["ok"]), tok, TEMPLATE))
+        h = object.__new__(handler)
+        h.headers = {}
+        req = {"prompt_cache_key": "sample-key"}
+        key = h._slot_session(req)
+        self.assertTrue(key.startswith("cache-"))
+        self.assertNotIn("sample-key", key)
+        self.assertEqual(h._slot_session(req), key)
+        self.assertIsNone(h._session_id(req))
+        for value in (0, [], {}, "", " ", "x" * 1025):
+            self.assertIsNone(h._slot_session({"prompt_cache_key": value}))
+        req["session_id"] = "body"
+        self.assertEqual(h._slot_session(req), "body")
+        h.headers["x-session-id"] = "header"
+        self.assertEqual(h._slot_session(req), "header")
+
     def test_a_string_input_is_one_user_message(self):
         self.assertEqual(input_messages({"model": "basalt", "input": "hi", "instructions": "Be brief."}),
                          [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}])

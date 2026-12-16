@@ -133,8 +133,10 @@ generated token.
 
 ## Thinking loops
 
-- **Single-token loops:** when one token repeats 256 times inside the thinking, the server closes the thinking and the model answers
-  (`thinking-loop-tokens`, `0` turns it off). Only the thinking is watched. `finish_reason` stays honest.
+- **Exact loops** end thinking so the model can answer. The server checks for one token repeated `thinking-loop-tokens`
+  times (default 256). Every 32 tokens it also checks for a cycle of up to 16 tokens repeated at least 32 times
+  across at least twice the threshold and at least 512 tokens. Set `thinking-loop-tokens` to `0` to disable both checks.
+  Only thinking is watched. Final answers and tool arguments can contain intentional repetition.
 - **Repeated code-block drafts:** `thinking-max-codeblocks` (default `0`, off; e.g. `6` to `8`) closes the thinking once it completes
   that many fenced code blocks (` ``` `), stopping runaway draft-rewrite loops. The counter resets whenever the parser leaves
   the thinking state.

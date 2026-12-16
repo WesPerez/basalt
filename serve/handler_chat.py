@@ -31,7 +31,7 @@ class ChatRoutes:
     """The Handler methods behind /v1/chat/completions, /v1/responses and /v1/messages."""
 
     def _openai(self, req):
-        messages, tools, kw = openai_to_messages(req)
+        messages, tools, kw = openai_to_messages(req, late_system=self._late_system())
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # a bad choice is a 400 before streaming
         check_format(req.get("response_format"))
         self.svc.require_grammar(req.get("response_format"))
@@ -56,8 +56,8 @@ class ChatRoutes:
         cancel = self._client_cancel()
         chunks = primed(self.svc.monitor.capture(
             openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                          session=self._session_id(req), live=self.live, include_usage=include_usage,
-                          pin_session=self._pin_session()), "openai"), ids)
+                          session=self._slot_session(req), live=self.live, include_usage=include_usage,
+                          pin_session=self._pin_session() and bool(self._session_id(req))), "openai"), ids)
         if not req.get("stream"):
             return self._json(200, openai_collect(chunks))
         self._sse()
@@ -98,8 +98,8 @@ class ChatRoutes:
             yield from asm.start()
             done = None
             with closing(self.svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
-                                      session=self._session_id(req), live=self.live,
-                                      pin_session=self._pin_session())) as inference:
+                                      session=self._slot_session(req), live=self.live,
+                                      pin_session=self._pin_session() and bool(self._session_id(req)))) as inference:
                 for kind, x in inference:
                     if kind == "ping":
                         yield None
@@ -187,10 +187,11 @@ class ChatRoutes:
 
     def _responses_prepare(self, req):
         responses_api.check_request(req)
-        messages = responses_api.input_messages(req)
+        messages = responses_api.input_messages(req, late_system=self._late_system())
         items = req.get("input")
         if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)
-                and any(item.get("type") in responses_api.COMPACTION_ITEMS for item in items)):
+                and any(item.get("type") in responses_api.COMPACTION_ITEMS and not responses_api.visible_summary(item)
+                        for item in items)):
             self.svc.foreign_compaction_noted = True
             print("[server] warning: /v1/responses skipped compaction history it cannot decode", flush=True)
         tools, names, skipped = responses_api.request_tools(req)
@@ -258,7 +259,8 @@ class ChatRoutes:
         return ids, thinking, tools, max_new, asm, req, force
 
     def _anthropic(self, req):
-        messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
+        messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked,
+                                                   late_system=self._late_system())
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # "any" / {"type": "tool", "name": N}
         max_new = _checked_max_tokens(req, "max_tokens")           # 0/-1: the rest of the context
         response_format = anthropic_format(req)            # structured outputs
@@ -282,8 +284,8 @@ class ChatRoutes:
         cancel = self._client_cancel()
         events = primed(self.svc.monitor.capture(
             anthropic_events(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                              session=self._session_id(req), live=self.live,
-                              pin_session=self._pin_session()), "anthropic"), ids)
+                              session=self._slot_session(req), live=self.live,
+                              pin_session=self._pin_session() and bool(self._session_id(req))), "anthropic"), ids)
         if not req.get("stream"):
             return self._json(200, anthropic_collect(events))
         self._sse()

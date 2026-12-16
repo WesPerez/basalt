@@ -242,6 +242,10 @@ static void test_text_unions() {
         CHECK(choices && call_ok(choices, head + "pending" + tail) && call_ok(choices, head + "deleted" + tail) &&
               !call_ok(choices, head + "\"deleted\"" + tail) && !call_ok(choices, head + "other" + tail));
     }
+    auto bounded = tool(R"({"anyOf":[{"type":"string","maxLength":5},{"type":"object"}]})");
+    CHECK(bounded && !pre(bounded, head + "notes/x.txt"));
+    auto choices_only = tool(R"({"anyOf":[{"type":"string","enum":["ok"]},{"type":"object"}]})");
+    CHECK(choices_only && !pre(choices_only, head + "other"));
     // not a plain string: stays the JSON value (a union of bare types naming a string is raw text like its type list:
     // test_bare_type_unions)
     for (const char* form : {R"({"anyOf":[{"type":"integer"},{"type":"null"}]})",

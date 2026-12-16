@@ -652,8 +652,8 @@ reasoning-budget-tokens.flag = {value = "N", type = "budget", scope = "entry"}
 reasoning-budget-tokens.help = "default thinking budget for requests that leave reasoning_budget_tokens out (0 = none): at the budget the thinking is closed and the answer starts, so set it below the request's max_tokens"
 reasoning-budget-tokens.doc = {type = "integer", default = "`0`", text = "Thinking budget for requests that name none. A request's own value wins."}
 thinking-loop-tokens.flag = {value = "N", type = "budget", default = 256, scope = "entry"}
-thinking-loop-tokens.help = "end the thinking and let the model answer when it repeats one token this many times in a row inside the thinking (0 = never)"
-thinking-loop-tokens.doc = {type = "integer", default = "`256`", text = "End thinking when one token repeats this many times in a row; `0` turns it off."}
+thinking-loop-tokens.help = "end thinking on this many identical tokens or a sustained short cycle (0 disables both checks)"
+thinking-loop-tokens.doc = {type = "integer", default = "`256`", text = "End thinking on this many identical tokens or a sustained short cycle. Zero disables both checks."}
 thinking-max-codeblocks.flag = {value = "N", type = "budget", default = 0, scope = "entry"}
 thinking-max-codeblocks.help = "end the thinking and let the model answer once it completes N fenced code blocks inside the thinking (0 = off; e.g. 6-8 stops runaway draft-rewrite loops)"
 thinking-max-codeblocks.doc = {type = "integer", default = "`0`", text = "End thinking once it completes this many fenced code blocks (` ``` `); `0` turns it off (e.g. `6` to `8`)."}

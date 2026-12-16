@@ -77,6 +77,10 @@ the K/V already there. A text turn that omits the previous reply's thinking stil
 keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
 A shared head covering less than half the held history loses priority unless the turn continues or was cancelled.
 An anonymous replacement releases the old slot owner. A parked history can lend its system checkpoint and keep its own tail.
+With no explicit session, a non-blank `prompt_cache_key` of up to 1,024 characters is hashed for slot selection.
+It cannot pin a slot or identify a live request. Qwen4 keeps mid-turn instructions in their original roles.
+Readable compaction summaries are replayed as assistant content.
+
 The session is the first of these headers that is set, then the request body's `session_id`: `x-llm-flow-id`,
 `x-claude-code-session-id`, `x-session-id`, `x-session-affinity`, `x-grok-conv-id`, `x-grok-session-id`. A request with none picks a
 slot by the longest shared prefix, then the least recently used. A session may hold several slots: a client may send one session id for a

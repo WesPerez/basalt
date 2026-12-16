@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.prompt import CTX_SLACK, overflow_error
+from serve.util.thinking import ThinkingCycle
 
 
 def phase_sampling(sampling, thinking: bool, in_thinking: bool):
@@ -26,7 +27,9 @@ def phase_sampling(sampling, thinking: bool, in_thinking: bool):
 class ThinkWatch:
     """Reads a reply's thinking for a loop: one token repeated, or code blocks piling up."""
 
-    def __init__(self):
+    def __init__(self, loop_tokens: int = 0):
+        self.cycle = ThinkingCycle(loop_tokens) if loop_tokens else None
+        self.period = 0
         self.run_id, self.run_n = None, 0       # the token the thinking is repeating, and how often in a row
         self.fences, self.carry = 0, ""         # ``` fences counted across token boundaries in reasoning
 
@@ -35,13 +38,18 @@ class ThinkWatch:
         if reasoning:
             self.run_n = self.run_n + 1 if t == self.run_id else 1
             self.run_id = t
+            self.period = self.cycle.feed(t) if self.cycle else 0
         else:
-            self.run_n = 0
+            if self.cycle and self.run_n:
+                self.cycle.reset()
+            self.period = self.run_n = 0
 
     def stagnated(self, piece: str, reasoning: bool, max_codeblocks: int) -> str:
         """Why the thinking has stalled on code blocks ("" when it has not) after this piece of text."""
         if not reasoning:
             self.reset_fences()
+        elif self.period:
+            return f"repeated a {self.period}-token cycle"
         elif max_codeblocks and piece:
             scan = self.carry + piece
             pos = 0
