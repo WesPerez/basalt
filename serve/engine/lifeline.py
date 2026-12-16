@@ -23,6 +23,7 @@ import threading
 WINDOWS = os.name == "nt"
 LINUX = sys.platform.startswith("linux")
 NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 PR_SET_PDEATHSIG = 1
 _prctl = None
@@ -137,7 +138,8 @@ def _remember(child: subprocess.Popen) -> subprocess.Popen:
 def popen(args, **kw) -> subprocess.Popen:
     """``subprocess.Popen(args, **kw)`` for a process that must not outlive the server."""
     if WINDOWS:
-        kw["creationflags"] = kw.get("creationflags", 0) | NEW_PROCESS_GROUP
+        # A GUI/service parent may have no console to inherit. Keep engine restarts invisible.
+        kw["creationflags"] = kw.get("creationflags", 0) | NEW_PROCESS_GROUP | NO_WINDOW
         child = subprocess.Popen(args, **kw)
         _contain(child)
         return _remember(child)

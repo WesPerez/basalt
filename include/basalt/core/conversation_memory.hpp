@@ -20,7 +20,7 @@ inline bool conversation_memory_admit(std::optional<uint64_t> available,
 }
 
 /// Which check refused a capture of `need` bytes, with the host RAM available when it was judged.
-enum class AdmitCheck { Admitted, NoTelemetry, BelowGuard, Short };
+enum class AdmitCheck { Admitted, NoTelemetry, BelowGuard, Short, NoFootprint, ProcessLimit, NoCommit, CommitLimit };
 
 struct Admission {
     AdmitCheck check = AdmitCheck::Admitted;
@@ -28,11 +28,36 @@ struct Admission {
     uint64_t need = 0;         // the capture's bytes
     uint64_t floor = 0;        // what stays free after it
     uint64_t guard_floor = 0;  // the RAM guard's floor
+    uint64_t footprint = 0;    // upper bound from the last whole-MiB reading
+    uint64_t limit = 0;        // optional process ceiling for snapshot admission
+    uint64_t commit = UINT64_MAX;
+    uint64_t commit_floor = 0;
     explicit operator bool() const { return check == AdmitCheck::Admitted; }
+    uint64_t headroom() const {
+        if (!*this || available < floor) return 0;
+        const uint64_t room = commit < commit_floor ? 0 : commit - commit_floor;
+        const uint64_t free = available - floor < room ? available - floor : room;
+        if (!limit) return free;
+        const uint64_t remaining = footprint < limit ? limit - footprint : 0;
+        return remaining < free ? remaining : free;
+    }
+    bool fits_after_reclaim(uint64_t reclaimable) const {
+        if (!limit) return true;
+        if (!footprint || need >= limit) return false;
+        return footprint <= reclaimable || footprint - reclaimable <= limit - need;
+    }
+    // A voluntary move can leave its source in VRAM. Replacing an existing RAM snapshot
+    // in that case loses a conversation even though both fit where they already are.
+    bool can_evict(uint64_t reclaimable, bool voluntary) const {
+        if (check == AdmitCheck::NoCommit || check == AdmitCheck::CommitLimit) return false;
+        if (check == AdmitCheck::NoTelemetry || check == AdmitCheck::NoFootprint) return false;
+        if (voluntary && !fits_after_reclaim(0)) return false;
+        return fits_after_reclaim(reclaimable);
+    }
 
     /// Optimistic bound for a shedding retry: even if it frees every byte, both floors still apply.
-    bool may_admit_after_reclaim(uint64_t bytes) const {
-        if (check == AdmitCheck::NoTelemetry) return false;
+    bool may_admit_after_reclaim(uint64_t bytes, bool voluntary = false) const {
+        if (!can_evict(bytes, voluntary)) return false;
         const uint64_t after = available + std::min(bytes, UINT64_MAX - available);
         return (check != AdmitCheck::BelowGuard || after >= guard_floor) &&
                conversation_memory_admit(after, need, floor);
@@ -41,7 +66,8 @@ struct Admission {
 
 /// The verdict on a capture: no telemetry, the RAM guard below its floor (`guard_ok` false), or less free than need + floor.
 Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optional<uint64_t> available,
-                                 uint64_t need, uint64_t floor);
+                                 uint64_t need, uint64_t floor, uint64_t limit = 0, uint64_t footprint_mib = 0,
+                                 uint64_t commit_floor = 0, std::optional<uint64_t> commit = {});
 
 /// The refused verdict in words, with the number that decided: "host free 1228 MiB < required 8192 MiB (need
 /// 4096 MiB + floor 4096 MiB)".

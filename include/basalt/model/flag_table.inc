@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 934efe86aa50f068267aee80888d3cf7c4002d3640e8c375877f8e656fda2730
+// table sha256 757a35758ed8f62a08cdc843a22bb8984680c4a5e609279a433eef19b2c0a321
 // models sha256 27409313a9addd8fc6878fe9d43672ffdec8bb84d9696dfe6da0c7adc59bfab1
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -21,7 +21,9 @@ BASALT_FLAG(conversation_cache_disk_mib, "--conversation-cache-disk-mib", CountM
 BASALT_FLAG(conversation_cache_disk_min_tokens, "--conversation-cache-disk-min-tokens", CountI32, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(conversation_cache_disk_queue_mib, "--conversation-cache-disk-queue-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(conversation_cache_eviction, "--conversation-cache-eviction", Choice, true, false, 0x0, 0x0, 0, "lru|value", "--conversation-cache-eviction: lru or value", "basalt")
+BASALT_FLAG(conversation_cache_max_process_mib, "--conversation-cache-max-process-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(conversation_cache_mib, "--conversation-cache-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(conversation_cache_min_commit_mib, "--conversation-cache-min-commit-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(conversation_cache_min_free_mib, "--conversation-cache-min-free-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(conversation_cache_min_tokens, "--conversation-cache-min-tokens", CountI32, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(conversation_cache_prefault_mib, "--conversation-cache-prefault-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
@@ -79,6 +81,7 @@ BASALT_FLAG(image, "--image", String, true, false, 0x0, 0x0, 0, "", "", "basalt"
 BASALT_FLAG(image_at, "--image-at", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(image_pad_id, "--image-pad-id", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv, "--kv", String, false, false, 0xff, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(kv_growth_mib, "--kv-growth-mib", CountMib, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv_pool, "--kv-pool", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv_resident, "--kv-resident", I64, false, false, 0xd, 0x0, 0, "", "", "basalt")
 BASALT_FLAG_COMMAND(list_flags, "--list-flags")

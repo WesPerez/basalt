@@ -2,6 +2,7 @@
 #include "basalt/platform/system.hpp"
 
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/commit.hpp"
 #include "basalt/platform/process.hpp"
 
 #include <cctype>
@@ -29,6 +30,17 @@ extern "C" { extern char** environ; }
 #endif
 
 namespace basalt::platform {
+
+std::optional<uint64_t> available_commit() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return {};
+    return ms.ullAvailPageFile;
+#else
+    return UINT64_MAX;
+#endif
+}
 
 std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr) {
     if (argv.empty()) return std::nullopt;
@@ -65,7 +77,7 @@ std::optional<std::string> capture_output(const std::vector<std::string>& argv, 
     si.hStdOutput = wr;
     si.hStdError = include_stderr ? wr : nul;
     PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     CloseHandle(wr);
     CloseHandle(nul);
     if (!ok) {

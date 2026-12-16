@@ -50,9 +50,17 @@ class Flags(unittest.TestCase):
         with mock.patch.object(lifeline, "WINDOWS", True), mock.patch.object(lifeline, "_contain") as contain, \
                 mock.patch.object(subprocess, "Popen") as popen:
             lifeline.popen(["x"], creationflags=0x8)
-        self.assertEqual(popen.call_args.kwargs["creationflags"], 0x8 | lifeline.NEW_PROCESS_GROUP)
+        self.assertEqual(popen.call_args.kwargs["creationflags"], 0x8 | lifeline.NEW_PROCESS_GROUP | lifeline.NO_WINDOW)
         self.assertNotIn("preexec_fn", popen.call_args.kwargs)
         contain.assert_called_once_with(popen.return_value)
+
+    @unittest.skipUnless(os.name == "nt", "Windows console creation")
+    def test_windows_engine_has_pipes_without_a_console(self):
+        script = "import ctypes; print(int(bool(ctypes.windll.kernel32.GetConsoleWindow())))"
+        child = lifeline.popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+        with child:
+            self.assertEqual(child.communicate(timeout=10)[0].strip(), "0")
+            self.assertEqual(child.returncode, 0)
 
     def test_posix_starts_from_the_anchor_thread_with_a_child_setup(self):
         seen = {}
@@ -72,19 +80,22 @@ class Flags(unittest.TestCase):
     def test_the_child_setup_makes_a_group_sets_the_death_signal_and_chains(self):
         calls = []
         then = mock.Mock()
-        with mock.patch.object(os, "setpgid", lambda *a: calls.append(("setpgid", a))), \
+        with mock.patch.object(os, "setpgid", lambda *a: calls.append(("setpgid", a)), create=True), \
+                mock.patch.object(signal, "SIGKILL", getattr(signal, "SIGKILL", 9), create=True), \
                 mock.patch.object(lifeline, "_prctl", lambda *a: calls.append(("prctl", a))), \
                 mock.patch.object(os, "getppid", return_value=77):
             lifeline._child_setup(77, then)()
+            kill_signal = int(signal.SIGKILL)
         self.assertEqual(calls, [("setpgid", (0, 0)),
-                                 ("prctl", (lifeline.PR_SET_PDEATHSIG, int(signal.SIGKILL), 0, 0, 0))])
+                                 ("prctl", (lifeline.PR_SET_PDEATHSIG, kill_signal, 0, 0, 0))])
         then.assert_called_once_with()
 
     def test_a_parent_that_already_died_kills_the_child(self):
-        with mock.patch.object(os, "setpgid"), mock.patch.object(lifeline, "_prctl"), \
+        with mock.patch.object(os, "setpgid", create=True), mock.patch.object(lifeline, "_prctl"), \
+                mock.patch.object(signal, "SIGKILL", getattr(signal, "SIGKILL", 9), create=True), \
                 mock.patch.object(os, "getppid", return_value=1), mock.patch.object(os, "kill") as kill:
             lifeline._child_setup(77)()
-        kill.assert_called_once_with(os.getpid(), signal.SIGKILL)
+            kill.assert_called_once_with(os.getpid(), signal.SIGKILL)
 
     def test_the_job_object_is_a_no_op_off_windows(self):
         if os.name == "nt":

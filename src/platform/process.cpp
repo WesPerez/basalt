@@ -107,7 +107,8 @@ HANDLE start(const std::vector<std::string>& argv, const HANDLE* std_handles = n
     // The handles the caller marked inheritable go to the child: that is how a caller wires a child's standard
     // descriptors to pipes it owns.
     // started suspended and put in the job before it runs, so nothing it starts can escape the job
-    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
+    const DWORD flags = CREATE_SUSPENDED | (std_handles != nullptr ? CREATE_NO_WINDOW : 0);
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &si, &pi)) {
         const DWORD e = GetLastError();
         errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT : EINVAL;
         return nullptr;

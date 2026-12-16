@@ -10,12 +10,14 @@ int64_t kv_startup_budget(int64_t free_bytes, int64_t tracked_bytes) {
     return tracked_bytes + free_bytes / bucket * bucket;
 }
 
-KvVramRoom kv_budget_room(std::optional<int64_t> budget, int64_t tracked_bytes, int64_t reserve, int64_t live_free) {
+KvVramRoom kv_budget_room(std::optional<int64_t> budget, int64_t tracked_bytes, int64_t reserve, int64_t live_free,
+                          bool strict) {
     const int64_t live = live_free - reserve;
     if (!budget) return {live, live};
-    // Live room only overrides the plan when it is far below it: an untracked allocation, not driver noise.
-    constexpr int64_t kLiveSlack = 256ll << 20;
     const int64_t planned = *budget - tracked_bytes - reserve;
+    if (strict) return {planned, std::min(planned, live)};
+    // A reproducible run ignores small variations in the driver's free-memory reading.
+    constexpr int64_t kLiveSlack = 256ll << 20;
     return {planned, live < planned - kLiveSlack ? live : planned};
 }
 

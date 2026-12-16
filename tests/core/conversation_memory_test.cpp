@@ -49,6 +49,20 @@ int main() {
     // The provider must yield a reading wherever the test runs: an unknown reading disables
     // parking, so a probe dead on this OS fails here rather than silently in a serve run.
     check(available.has_value(), "provider returns a reading on this OS");
+    {
+        const auto with_commit = [](std::optional<uint64_t> free) {
+            return conversation_admission(true, 0, 1000, 40, 100, 0, 0, 60, free);
+        };
+        check(with_commit(100).headroom() == 40, "exact commit fits and caps recycled bytes");
+        check(with_commit(99).check == AdmitCheck::CommitLimit, "commit one byte short");
+        check(with_commit(59).headroom() == 0, "commit subtraction cannot wrap");
+        check(with_commit({}).check == AdmitCheck::NoCommit, "unknown commit fails closed");
+        check(!with_commit(0).can_evict(UINT64_MAX, false), "avoid evicting unrelated history on commit pressure");
+        check(conversation_refusal(with_commit(0)).find("system commit") != std::string::npos,
+              "commit failure distinct from physical RAM");
+        check(conversation_admission(true, 0, 1000, 40, 100, 0, 0, 0, 0).headroom() == 900,
+              "disabled commit gate leaves original RAM policy");
+    }
     // Admit reads only the bytes it is handed, so the same values decide the same on both OSes.
     // Push this OS's own reading through the park arithmetic at its exact bounds; those bounds
     // checks read the value, so they run only when the provider gave one.
@@ -83,6 +97,33 @@ int main() {
               "an optional capture cannot justify evictions when all eligible bytes together are still short");
         const Admission overflow = conversation_admission(true, 0, UINT64_MAX - 1, UINT64_MAX, 1);
         check(!overflow.may_admit_after_reclaim(UINT64_MAX), "a shedding estimate cannot overflow the memory bound");
+        const auto limited = [&](uint64_t need, uint64_t used, uint64_t cap = 8192) {
+            return conversation_admission(true, 0, 16384 * MiB, need, 2048 * MiB, cap * MiB, used);
+        };
+        check(limited(0, 0, 0).headroom() == 14336 * MiB, "no process reading needed with the ceiling off");
+        check(limited(0, 0).check == AdmitCheck::NoFootprint, "missing process telemetry fails closed");
+        const auto fit = limited(1023 * MiB + 1, 7168);
+        check(fit && fit.headroom() == 1023 * MiB + 1, "reserve the fractional MiB in a process reading");
+        const auto miss = limited(1023 * MiB + 2, 7168);
+        check(!miss && miss.check == AdmitCheck::ProcessLimit && !miss.headroom(), "one byte past process headroom");
+        check(!miss.fits_after_reclaim(0) && miss.fits_after_reclaim(1), "a reachable process budget allows reclaim");
+        check(miss.can_evict(1, false) && !miss.can_evict(1, true), "only a required move may displace a park for process space");
+        check(!miss.may_admit_after_reclaim(MiB, true) && miss.may_admit_after_reclaim(MiB),
+              "the combined check preserves idle conversations on voluntary moves");
+        check(!miss.can_evict(0, false), "even a required move must be able to fit");
+        check(shortage.can_evict(0, true), "a physical shortage still allows reclaim");
+        check(!conversation_admission(true, 0, {}, 1, 0).can_evict(UINT64_MAX, false), "missing host reading preserves parks");
+        check(!limited(0, 0).can_evict(UINT64_MAX, true), "no eviction on missing process reading");
+        check(!limited(2048 * MiB, 7168).fits_after_reclaim(1024 * MiB), "avoid evicting a cache that cannot help");
+        check(!limited(UINT64_MAX, 1).fits_after_reclaim(UINT64_MAX), "no eviction for an oversized snapshot");
+        check(!limited(1, 0).fits_after_reclaim(UINT64_MAX), "no eviction on missing footprint");
+        check(limited(1, 0, 0).fits_after_reclaim(0), "no extra constraint without a limit");
+        check(conversation_refusal(miss).find("process budget") != std::string::npos, "process pressure is separate from host RAM");
+        check(!limited(0, 8193), "process over ceiling cannot wrap available space");
+        check(!limited(UINT64_MAX, 1) && !limited(1, UINT64_MAX), "reject overflows in either operand");
+        check(limited(0, 1, 65536).headroom() == 14336 * MiB, "host floor applies before a larger process budget");
+        check(conversation_admission(false, MiB, 16384 * MiB, 1, MiB, MiB, 2).check == AdmitCheck::BelowGuard,
+              "host guard wins under concurrent pressure");
     }
     {   // one episode per closed stretch of admission; the total survives it
         RefusalEpisodes e;

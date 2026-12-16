@@ -54,7 +54,8 @@ struct KvVramRoom {
 };
 
 /// Signed room after the reserve and headroom. Use live room when there is no budget or it falls past the plan's slack.
-KvVramRoom kv_budget_room(std::optional<int64_t> budget, int64_t tracked_bytes, int64_t reserve, int64_t live_free);
+KvVramRoom kv_budget_room(std::optional<int64_t> budget, int64_t tracked_bytes, int64_t reserve, int64_t live_free,
+                          bool strict = false);
 
 /// The elastic KV's ceiling: the cells the sessions hold together there, and the device bytes backing them adds to
 /// what is backed now.

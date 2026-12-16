@@ -134,6 +134,14 @@ int main() {
         CHECK(unset.planned == 8 * mib && unset.usable == 8 * mib);
         const auto unset_short = kv_budget_room(std::nullopt, now, reserve, reserve - 1);
         CHECK(unset_short.planned == -1 && unset_short.usable == -1);
+        // A capped pool cannot absorb another user's freed allocation, and must still react to
+        // pressure smaller than the slack of a reproducible run.
+        CHECK(kv_budget_room(budget, now, reserve, reserve + 2048 * mib, true).usable == 6 * mib);
+        CHECK(kv_budget_room(budget, now, reserve, reserve + mib, true).usable == mib);
+        CHECK(kv_budget_room(budget, now, reserve, reserve - 1, true).usable == -1);
+        CHECK(kv_budget_room(budget, now + 7 * mib, reserve, reserve + 2048 * mib, true).usable == -mib);
+        CHECK(kv_budget_room(budget, now, reserve + 6 * mib, reserve + 2048 * mib, true).usable == 0);
+        CHECK(kv_budget_room(std::nullopt, now, reserve, reserve + 1, true).usable == 1);
     }
     // the ceiling: each session in turn backs what the spare bytes pay for, on the 256-cell grid, up to its context;
     // the bytes are what backing those cells adds

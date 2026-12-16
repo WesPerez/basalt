@@ -5,6 +5,7 @@
 #include "basalt_git.h"
 #include "basalt_version.h"
 #include "basalt/platform/cpu.hpp"
+#include "basalt/platform/commit.hpp"
 #include "basalt/platform/memory.hpp"
 
 namespace basalt::program::serve {
@@ -137,16 +138,20 @@ void Runtime::report_conversations(long long restored, double restored_ms) {
 bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
     uint64_t guard_floor = 0;
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
+    const uint64_t limit = (uint64_t) o.conversation_cache_max_process_mib << 20;
+    const uint64_t reserve = (uint64_t) o.conversation_cache_min_commit_mib << 20;
     const basalt::core::Admission a = basalt::core::conversation_admission(
-        guard_ok, guard_floor, basalt::core::conversation_available_memory(), need, floor);
+        guard_ok, guard_floor, basalt::core::conversation_available_memory(), need, floor,
+        limit, limit ? basalt::platform::process_memory().footprint_mib : 0,
+        reserve, reserve ? basalt::platform::available_commit() : std::nullopt);
     if (verdict) *verdict = a;
     return (bool) a;
 }
 
-bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
+bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict, bool voluntary) {
     basalt::core::Admission why;
     if (capture_admit(need, floor, &why)) return true;
-    if (!conversations || why.check == basalt::core::AdmitCheck::NoTelemetry) {
+    if (!conversations || !why.can_evict(UINT64_MAX, voluntary)) {
         if (verdict) *verdict = why;
         return false;
     }
@@ -154,7 +159,7 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core
     basalt::platform::release_free_heap();
     if (capture_admit(need, floor, &why)) return true;
     // Physical-pressure eviction can also drop idle slots, but never the retained reuse buffers.
-    if (!why.may_admit_after_reclaim(conversations->evictable_bytes() + conversations->slot_bytes())) {
+    if (!why.may_admit_after_reclaim(conversations->evictable_bytes() + conversations->slot_bytes(), voluntary)) {
         if (verdict) *verdict = why;
         return false;
     }
@@ -185,7 +190,7 @@ uint64_t Runtime::untiered_park_floor() const {
 size_t Runtime::park_recycle_limit(std::optional<size_t> full_segments) {
     basalt::core::Admission room;
     if (!capture_admit(0, untiered_park_floor(), &room)) return 0;
-    const size_t headroom = (size_t) (room.available - room.floor);
+    const size_t headroom = (size_t) room.headroom();
     return full_segments ? std::min(headroom, *full_segments * basalt::core::ConversationBuffer::segment_bytes)
                          : headroom;
 }

@@ -54,12 +54,12 @@ int64_t Engine::tracked_kv_vram(int side) const {
 }
 
 int64_t Engine::kv_vram_room(int side, int64_t live_free, int64_t reserve) const {
-    if (!o.reproducible) return live_free - reserve;
+    if (!o.reproducible && !o.kv_growth_mib) return live_free - reserve;
     const std::optional<int64_t> budget = repro_budget(side);
     const int64_t tracked = budget ? tracked_kv_vram(side) : 0;
-    const auto room = basalt::program::kv_budget_room(budget, tracked, reserve, live_free);
+    const auto room = basalt::program::kv_budget_room(budget, tracked, reserve, live_free, side == 0 && o.kv_growth_mib > 0);
     if (room.usable < room.planned && !repro_kv_pressure_noted_.exchange(true, std::memory_order_relaxed)) {
-        basalt::log::warn("basalt serve", "reproducible elastic KV: live room %lld bytes below plan (usable %lld bytes after reserve)",
+        basalt::log::warn("basalt serve", "elastic KV: live room %lld bytes below plan (usable %lld bytes after reserve)",
                           (long long) (room.planned - room.usable), (long long) room.usable);
     }
     return room.usable;
@@ -355,7 +355,7 @@ bool Engine::cache_regrow_side(const KvSide& sd, std::string& e) {
     if (!xc.grow(xc.mapped_bytes() + room, gerr) && repro_budget(sd.idx)) {
         static std::atomic<bool> noted{false};
         if (!noted.exchange(true, std::memory_order_relaxed))
-            basalt::log::warn("basalt serve", "reproducible elastic KV: expert-cache regrow limited by driver: %s", gerr.c_str());
+            basalt::log::warn("basalt serve", "elastic KV: expert-cache regrow limited by driver: %s", gerr.c_str());
     }
     const int64_t live = xc.slots();
     // an expert a peer also holds is as good a refill as any: the main card beats a peer's hop, and the peer's copy
@@ -638,7 +638,7 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
             add = fresh(cells);
             // telemetry on a paged driver can overestimate usable VRAM: force a shrink from xcache
             if (repro_budget(sd.idx))
-                basalt::log::warn("basalt serve", "reproducible elastic KV: driver refused a planned grow, reclaiming more cache");
+                basalt::log::warn("basalt serve", "elastic KV: driver refused a planned grow, reclaiming more cache");
             driver_oom = true;
             room = std::min<int64_t>(room, 0);
         }

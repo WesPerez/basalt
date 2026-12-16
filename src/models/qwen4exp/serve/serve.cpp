@@ -288,7 +288,15 @@ void Engine::init_repro_stage_budgets() {
 
 void Engine::init_repro_kv_budget() {
     init_repro_stage_budgets();
-    if (!o.reproducible || kv_floor <= 0 || !xcache.segmented()) return;
+    if ((!o.reproducible && !o.kv_growth_mib) || kv_floor <= 0 || !xcache.segmented()) return;
+    const int64_t tracked = tracked_kv_vram();
+    if (o.kv_growth_mib) {
+        // The room calculation subtracts the reserve and any window headroom before a grow.
+        repro_kv_budget_ = tracked + ((o.kv_growth_mib + (int64_t) o.vram_reserve_mib) << 20);
+        basalt::log::info("basalt serve", "elastic KV: %lld MiB tracked at startup, up to %lld MiB net growth on the main card",
+                          (long long) (tracked >> 20), (long long) o.kv_growth_mib);
+        if (!o.reproducible) return;
+    }
     const basalt::core::OnDevice on_main(0);
     size_t free_b = 0, total_b = 0;
     if (const cudaError_t status = basalt::core::gpu_mem_info(&free_b, &total_b); status != cudaSuccess) {
@@ -297,8 +305,8 @@ void Engine::init_repro_kv_budget() {
                           cudaGetErrorString(status));
         return;
     }
-    const int64_t tracked = tracked_kv_vram();
-    repro_kv_budget_ = basalt::program::kv_startup_budget((int64_t) free_b, tracked);
+    const int64_t plan = basalt::program::kv_startup_budget((int64_t) free_b, tracked);
+    repro_kv_budget_ = repro_kv_budget_ ? std::min(*repro_kv_budget_, plan) : plan;
     basalt::log::info("basalt serve", "reproducible elastic KV: %lld MiB free in the startup budget",
                       (long long) ((*repro_kv_budget_ - tracked) >> 20));
 }
@@ -309,6 +317,8 @@ basalt::model::Result Session::prepare() {
     if (b_ == 0) {
         if (std::string e; !e_.hold_pool_floor(e)) return {basalt::model::Status::Error, e};
         e_.init_repro_kv_budget();
+        if (e_.o.kv_growth_mib && !e_.repro_budget(0))
+            return {basalt::model::Status::Error, "--kv-growth-mib requires elastic KV with a segmented expert cache"};
         e_.state_kv_ceiling();
     }
     return {};

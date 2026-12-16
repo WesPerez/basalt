@@ -118,7 +118,7 @@ bool SessionRuntime::park_idle_slot(int b) {
         cell_est - std::min(cell_est, warm_credit) + park_prefault_inflight_bytes(), floor);
     if (keep && conversations->enabled() && !to_ram) {
         shed_park_pool();
-        to_ram = capture_admit_shedding(cell_est + park_prefault_inflight_bytes(), floor);
+        to_ram = capture_admit_shedding(cell_est + park_prefault_inflight_bytes(), floor, nullptr, true);
     }
     double& noted = b >= 0 ? bs[(size_t) b].park_noted : solo_park_noted;
     const double since = b >= 0 ? bs[(size_t) b].idle_busy : solo_idle_busy;
@@ -168,9 +168,10 @@ bool SessionRuntime::park_idle_slot(int b) {
                 basalt::log::warn("basalt serve", "%s's idle conversation stays in VRAM (%s)", who.c_str(), se.c_str());
                 return false;
             }
-            if (!basalt::core::conversation_memory_admit(basalt::core::conversation_available_memory(), 0, floor)) {
-                basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM: RAM below the %llu MiB floor "
-                                  "after its capture", who.c_str(), (unsigned long long) (floor >> 20));
+            basalt::core::Admission after;
+            if (!capture_admit(0, floor, &after)) {
+                basalt::log::info("basalt serve", "%s's idle conversation stays in VRAM after capture: %s",
+                                  who.c_str(), basalt::core::conversation_refusal(after).c_str());
                 return false;
             }
             image.checkpoints = std::move(cks);
