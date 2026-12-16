@@ -111,13 +111,30 @@ int run_prefix_anchor_test() {
         // a marker at the end of held still leaves room for the prompt's last token
         check(meet({10, 11, 3, 12}, {10, 11, 1, 2, 12}).held == 0, "a trailing marker at the prompt's end does not meet");
     }
-    {   // a reply of 1<<17 + 1 pieces is another conversation, not a reply sent back
+    {   // One early reply is retokenized, then many more turns are appended.
+        Ids held = {10, 1, 2, 13}, prompt = {10, 3, 13};
+        held.insert(held.end(), 180000, 6);
+        prompt.insert(prompt.end(), 180000, 6);
+        held.insert(held.end(), {5, 5, 14});
+        prompt.insert(prompt.end(), {7, 14, 4});
+        const HeldMeet m = meet(prompt, held);
+        check(m.respelled() && m.held == (int64_t) held.size() && m.resume == (int64_t) prompt.size() - 1,
+              "a long history meets across an earlier respelling and several turn markers");
+        check(cover(prompt, held) == (int64_t) prompt.size() - 1, "a long respelling keeps the conversation's slot");
+        check(!meet(prompt, held, false).held, "a long respelling still needs explicit permission");
+        prompt[170000] = 1;
+        check(!meet(prompt, held).held, "a changed byte late in a long history rejects the match");
+        prompt[170000] = 6;
+        prompt[prompt.size() - 2] = 12;
+        check(!meet(prompt, held).held, "a different marker late in a long history rejects the match");
+    }
+    {   // A different first piece must still fail with a long suffix.
         Ids held = {10, 11}, prompt = {10, 11};
         for (int i = 0; i < (1 << 17) + 1; ++i) held.push_back(5);
         for (int i = 0; i < (1 << 17) + 1; ++i) prompt.push_back(5);
         prompt[2] = 3;
         prompt.push_back(4);
-        check(meet(prompt, held).held == 0, "more than a reply's worth past the shared start: as it is");
+        check(meet(prompt, held).held == 0, "a long shared suffix cannot hide different first bytes");
     }
     {   // the slot that holds the conversation is told from one that does not
         const Ids prompt = {10, 11, 3, 4, 5, 6};

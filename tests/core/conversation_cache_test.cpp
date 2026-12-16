@@ -566,12 +566,29 @@ int run_conversation_cache_test() {
         cache.put_slot(std::move(lent), 4);
         check(cache.size() == 1 && cache.slot_size() == 1 && cache.best(a_next, {}, true).tokens == 6,
               "A is still parked after B's request and resumes from its turn boundary");
-        // an image with the root alone has nothing deeper to keep it for
+        // A single turn end is still a continuation, unlike a system root left after pool eviction.
         ConversationCache lone(1 << 20, 4);
         SavedConversation r = image({1, 2, 3, 4, 40});
         r.checkpoints = {cp(root)};
         lone.put_slot(std::move(r), 4);
-        check(!lone.shares_start_only(lone.best(b_prompt, {}, true)), "a root-only image is taken as before");
+        check(!lone.shares_start_only(lone.best(b_prompt, {}, true)), "a single turn end can be taken");
+        ConversationCache trimmed(1 << 20, 4);
+        auto system = cp(root);
+        system.source = ConversationCheckpoint::kRoot;
+        auto first = image({1, 2, 3, 4, 40, 41, 42});
+        first.checkpoints = {system};
+        trimmed.put_slot(std::move(first), 4);
+        check(trimmed.shares_start_only(trimmed.best(b_prompt, {}, true)), "borrow a root without losing the live tail");
+        auto second = image({1, 2, 3, 4, 20, 21});
+        second.checkpoints = {system, cp({1, 2, 3, 4, 20})};
+        trimmed.put_slot(std::move(second), 4);
+        const std::vector<int32_t> continued = {1, 2, 3, 4, 40, 41, 42, 43};
+        check(trimmed.superseded() == 0 && trimmed.best(continued, {}, true).tokens == 7,
+              "sharing only a system root keeps both live histories");
+        auto same = image({1, 2, 3, 4, 40, 41, 42});
+        same.checkpoints = {system};
+        trimmed.put_slot(std::move(same), 4);
+        check(trimmed.superseded() == 1 && trimmed.size() == 2, "an exact duplicate can still replace its park");
     }
     {
         const std::vector<int32_t> live = {1, 2, 3};

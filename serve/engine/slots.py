@@ -2,7 +2,86 @@
 from __future__ import annotations
 
 import itertools
+from collections import deque
 from collections.abc import Set
+
+
+class LongDecode:
+    """Compare recent two- and three-way decode windows. Called under slot_cv.
+
+    Measure the tokens from all slots over one clock interval. Prompt reads,
+    changes of membership and stalls do not contribute partial windows.
+    """
+
+    MIN_PROMPT = 98304
+    MAX_DELAY = 1.5
+    FRESH = 120.0
+
+    def __init__(self):
+        self.active = {}
+        self.prompts = {}
+        self.waiting = 0
+        self.samples = {2: deque(maxlen=3), 3: deque(maxlen=3)}
+        self.delays = 0
+        self.reset()
+
+    def reset(self):
+        self.start = self.last = None
+        self.tokens = {}
+
+    def arm(self, key, prompt):
+        self.prompts[key] = prompt
+        self.active.pop(key, None)
+        self.reset()
+
+    def leave(self, key):
+        self.prompts.pop(key, None)
+        if key in self.active:
+            del self.active[key]
+            self.reset()
+
+    def observe(self, key, tokens, now):
+        if key in self.prompts and key not in self.active:
+            self.active[key] = self.prompts[key]
+            self.reset()
+        width = len(self.active)
+        if (key not in self.active or width not in self.samples or width != len(self.prompts)
+                or min(self.active.values()) < self.MIN_PROMPT):
+            return
+        if self.last is None or now - self.last > 0.5:
+            self.start = self.last = now
+            self.tokens = dict.fromkeys(self.active, 0)
+            return
+        self.last = now
+        self.tokens[key] += tokens
+        elapsed = now - self.start
+        if elapsed >= 2.0:
+            if min(self.tokens.values()) >= 16:
+                self.samples[width].append((now, sum(self.tokens.values()) / elapsed,
+                                            sum(self.active.values()) / width))
+            # The final token is also the next window's time origin.
+            self.start = now
+            self.tokens = dict.fromkeys(self.active, 0)
+
+    def recent(self, width, now):
+        return [s for s in self.samples[width] if now - s[0] <= self.FRESH]
+
+    def delay(self, prompt, now):
+        if (prompt < self.MIN_PROMPT or len(self.active) != 2 or len(self.prompts) != 2
+                or min(self.active.values()) < self.MIN_PROMPT
+                or self.last is None or now - self.last > 0.5):
+            return False
+        mean = (sum(self.active.values()) + prompt) / 3
+        pair, triple = ([rate for _, rate, size in self.recent(w, now)
+                         if abs(size - mean) <= mean * 0.15] for w in (2, 3))
+        # Require separate, consistently slow windows before delaying a new arrival.
+        return min(len(pair), len(triple)) >= 2 and max(triple) < 0.85 * min(pair)
+
+    def status(self, now):
+        rates = {str(w): [round(rate, 1) for _, rate, _ in self.recent(w, now)] for w in self.samples}
+        return {"min_prompt": self.MIN_PROMPT, "max_delay_s": self.MAX_DELAY,
+                "delayed": self.delays, "waiting": self.waiting, "recent_decode_tps": rates}
+
 
 class Waiter:
     __slots__ = ("ticket", "pinned_session")

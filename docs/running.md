@@ -65,11 +65,18 @@ not be bitwise identical to the outgoing state.
 The engine tokenizes every prompt and matches it against what each slot holds. A reply the client sends back unchanged continues the
 slot's own tokens even when the model wrote it in other pieces than the tokenizer cuts the same bytes into (not with images).
 
+With `BASALT_KV_ADMISSION=1`, concurrent elastic KV requests reserve their input and a bounded output margin.
+For three slots with streamed KV, the server can delay a third long prompt by up to 1.5 seconds when recent
+two-way decode consistently outperformed three-way decode at similar lengths. Short prompts bypass this delay.
+See `concurrency.long_decode` and `activity.in_flight` in `/v1/status` for recent rates and pending work.
+
 ### Session affinity
 
 With several slots, a request that names its session goes to the slot that session's conversation sits in, so the next turn continues
 the K/V already there. A text turn that omits the previous reply's thinking still prefers its session's slot when it
 keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
+A shared head covering less than half the held history loses priority unless the turn continues or was cancelled.
+An anonymous replacement releases the old slot owner. A parked history can lend its system checkpoint and keep its own tail.
 The session is the first of these headers that is set, then the request body's `session_id`: `x-llm-flow-id`,
 `x-claude-code-session-id`, `x-session-id`, `x-session-affinity`, `x-grok-conv-id`, `x-grok-session-id`. A request with none picks a
 slot by the longest shared prefix, then the least recently used. A session may hold several slots: a client may send one session id for a

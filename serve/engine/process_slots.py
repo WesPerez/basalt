@@ -326,7 +326,9 @@ class EngineSlots:
     def queue_depth(self) -> int:
         """Requests waiting for the engine or a free slot."""
         with self.slot_cv:
-            return self.waiting + len(self.admission)
+            tracker = getattr(self, "long_decode", None)
+            return (self.waiting + len(self.admission) + len(getattr(self, "kv_pending", ()))
+                    + (tracker.waiting if tracker is not None else 0))
 
     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False,
                   turns=()) -> int | None:
@@ -361,6 +363,9 @@ class EngineSlots:
             # a start the prompt shares with a slot's idle conversation without continuing all of it (a system prompt
             # both start with, or a cancelled turn's checkpoint after the client drops the aborted reply)
             m = meet[b]
+            # A shared tool list can cost more to displace than it saves.
+            if m * 2 < self.slot_held[b] and b not in turns and not is_cancelled(b):
+                return 0
             return m if 0 < m < size and (m >= SHARED_HEAD_MIN or is_cancelled(b)) else 0
 
         def best(pool: list[int]) -> int:
@@ -387,6 +392,7 @@ class EngineSlots:
         keeps every slot it took: its agents' conversations may run in several at once."""
         self.slot_thread[slot] = threading.get_ident()
         if session is None:
+            self.slot_owner.pop(slot, None)
             return
         self.slot_owner[slot] = session
 

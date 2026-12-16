@@ -620,11 +620,14 @@ public:
     /// `m` reaches its entry through a checkpoint the entry holds a deeper one than: the prompt shares the
     /// conversation's start (a system prompt) and leaves it before its last turn boundary, so it is another
     /// conversation by the rule drop_superseded keeps one by.  A request copies that checkpoint out and the entry
-    /// stays parked; a match through the deepest checkpoint, or the live tokens, is the conversation itself.
+    /// stays parked. Even the deepest checkpoint can be just the shared system root after pool eviction.
     bool shares_start_only(const Match& m) const {
         if (m.tokens <= 0 || m.live || m.index >= entries_.size()) return false;
-        for (const auto& c : entries_[m.index].checkpoints)
-            if ((int64_t) c.ids.size() > m.tokens) return true;
+        const auto& e = entries_[m.index];
+        for (const auto& c : e.checkpoints)
+            if ((int64_t) c.ids.size() > m.tokens ||
+                (c.source == ConversationCheckpoint::kRoot && (int64_t) c.ids.size() == m.tokens &&
+                 e.live.ids.size() > c.ids.size())) return true;
         return false;
     }
 
@@ -741,7 +744,10 @@ public:
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
-            if (e.cvec == cvec && deepest && !deepest->ids.empty() && held(*deepest)) {
+            // The pool can evict every turn end and leave only the tool/system root. That root is shared
+            // by unrelated chats. Only replace such a park when the live tokens and images also match.
+            if (e.cvec == cvec && deepest && !deepest->ids.empty() && held(*deepest) &&
+                (deepest->source != ConversationCheckpoint::kRoot || (e.live.ids == ids && e.live.imgs == images))) {
                 SavedConversation gone = std::move(entries_[i]);
                 entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
                 forget(gone);

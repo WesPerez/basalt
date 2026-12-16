@@ -73,7 +73,7 @@ from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.flags import flag_value
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
-from serve.engine.slots import AdmissionQueue
+from serve.engine.slots import AdmissionQueue, LongDecode
 from serve.prompt import CLIP_KEY, REPLY_KEY
 from serve.util.loglevel import unstamp
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
@@ -225,6 +225,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.log_path = log
         if "slot_cv" not in self.__dict__:               # restart() wakes waiters even when the start failed
             self.slot_cv = threading.Condition()
+            self.kv_pending = []
+            self.kv_active = {}
+            self.kv_admit = os.getenv("BASALT_KV_ADMISSION") == "1"
         with self.slot_cv:
             self.proc = None
             if "wlock" not in self.__dict__:
@@ -394,6 +397,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = int(flag_value(args, "--max-running") or 0)
         self.batch = int(self.info.get("batch_slots") or 0)
+        self.long_decode = (LongDecode() if self.kv_admit and self.batch == 3
+                            and not self.info.get("elastic_kv_ceiling")
+                            and int(flag_value(args, "--kv-resident") or 0) > 0 else None)
         # A solo engine has no batch_slots word but can still serve one request.
         if asked:
             self.info.update(batch_slots_asked=asked, batch_slots_granted=self.batch or 1)
@@ -467,6 +473,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     def _pump(self):
         proc, lines, log = self.proc, self.lines, self.log   # a restart replaces all three
         slot_q, prompt_q, trace_q, cache_q = self.slot_q, self.prompt_q, self.trace_q, self.cache_q
+        tracker = getattr(self, "long_decode", None)
         line = None
         try:
             for line in proc.stdout:
@@ -520,7 +527,16 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     self.batch_progress = time.monotonic()
                 if line.startswith(("BT ", "BP ", "BDONE ")) and slot_q:   # a batch slot's own lines (BT <slot> <id> [<id> ..])
                     try:
-                        slot_q[int(line.split()[1])].put(line)
+                        fields = line.split()
+                        b = int(fields[1])
+                        target = slot_q[b]
+                        if tracker is not None:
+                            with self.slot_cv:
+                                if line.startswith("BT "):
+                                    tracker.observe(b, len(fields) - 2, time.monotonic())
+                                elif line.startswith("BDONE "):
+                                    tracker.leave(b)
+                        target.put(line)
                         if line.startswith("BDONE "):       # a request that waits for KV room asks again
                             with self.slot_cv:
                                 if self.proc is proc and self.slot_q is slot_q:

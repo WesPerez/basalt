@@ -96,9 +96,14 @@ std::vector<const ConversationStore::Entry*> ConversationStore::superseded_locke
     for (const auto& p : entries_) {
         const Entry& old = *p;
         int64_t deepest = 0;
-        for (int64_t k : old.checks) deepest = std::max(deepest, k);
+        bool root = false;
+        for (size_t i = 0; i < old.checks.size(); ++i) {
+            if (old.checks[i] <= deepest) continue;
+            deepest = old.checks[i];
+            root = old.sources[i] == ConversationCheckpoint::kRoot;
+        }
         const bool same = old.mine && old.key == e.key;
-        const bool superseded = old.mine && old.cvec == e.cvec && deepest > 0 && held(old.ids, deepest) &&
+        const bool superseded = old.mine && old.cvec == e.cvec && !root && deepest > 0 && held(old.ids, deepest) &&
                                 imgs_below(old.imgs, deepest) == imgs_below(e.imgs, deepest);
         if (same || superseded) out.push_back(&old);
     }

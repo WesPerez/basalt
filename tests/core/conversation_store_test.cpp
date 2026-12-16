@@ -312,6 +312,20 @@ int main() {
         for (size_t i = 1500; i < b.size(); ++i) b[i] = (int32_t) (i * 13 + 2);
         SavedConversation sb = chat(b, {{1000, R}, {7000, T}, {8000, T}, {9000, T}});
         copy_state_bytes(sb.checkpoints[0], sa.checkpoints[0]);
+        // A trimmed image can have a long live history and only a system checkpoint left.
+        const std::string trimmed = dir + "-trimmed";
+        {
+            ConversationStore st;
+            CHECK(st.open(trimmed, id, 1ull << 30, err));
+            CHECK(st.put(chat(a, {{1000, R}}), 1ull << 30));
+            st.flush();
+            CHECK(st.put(SavedConversation(sb), 1ull << 30));
+            st.flush();
+            auto next = a;
+            next.push_back(1);
+            CHECK(st.stats().files == 2 && st.best(next.data(), next.size(), {}, true).tokens == 12000);
+        }
+        remove_dir(trimmed);
         {
             SavedConversation first = sa;
             ConversationStore probe;

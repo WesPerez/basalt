@@ -620,6 +620,18 @@ class UsageAndStatus(unittest.TestCase):
         self.assertIn("at", s["last_timings"])
         self.assertIsNone(s["context"]["elastic_kv_ceiling"])             # an engine without an elastic KV
 
+    def test_v1_activity_counts_parallel_requests_and_both_queues(self):
+        from unittest.mock import patch
+        with patch.object(self.engine, "batch", 3, create=True), \
+             patch.object(self.engine, "queue_depth", lambda: 1, create=True), \
+             patch.dict(self.svc.status, busy=True, queued=2), \
+             patch.dict(self.svc.live_reqs, {i: ({}, []) for i in range(4)}):
+            s = self.svc.v1_status()
+            self.assertEqual(s["concurrency"]["running"], 3)
+            self.assertEqual(s["concurrency"]["queued"], 3)
+            self.assertEqual(s["activity"]["in_flight"], 6)
+            self.assertEqual(s["activity"]["requests"], self.svc.requests_done + 6)
+
     def test_v1_status_elastic_kv_ceiling(self):
         """The ceiling is the engine's latest INFO elastic_kv_ceiling, as it moves."""
         self.assertFalse(hasattr(self.engine, "info"))                    # the mock reports no facts

@@ -15,6 +15,77 @@ SLOT_MARGIN = 8       # tokens the engine keeps free in a slot's context beyond 
 class EngineBatch:
     """ProcessEngine's batched generation."""
 
+    def decode_status(self):
+        tracker = getattr(self, "long_decode", None)
+        if tracker is None:
+            return {}
+        with self.slot_cv:
+            return {"long_decode": tracker.status(time.monotonic())}
+
+    def _release_prompt(self, held):
+        # A failed write may already have reached the engine. Cleanup must not send it again.
+        handle, held["handle"] = held["handle"], None
+        if handle is not None and held["gen"] == self.gen and self.alive():
+            self._send(f"PFREE {handle}")
+
+    def _wait_long(self, tracker, prompt, cancel, held):
+        """Give two long decoders a short head start only after a measured regression.
+        Never queue short arrivals here or stop an active decoder.
+        """
+        with self.slot_cv:
+            now = time.monotonic()
+            if not tracker.delay(prompt, now):
+                return not cancel.is_set()
+            deadline = now + tracker.MAX_DELAY
+            tracker.delays += 1
+            tracker.waiting += 1
+        try:
+            self._release_prompt(held)
+            yield None
+            with self.slot_cv:
+                while not cancel.is_set() and self.long_decode is tracker and self.alive():
+                    now = time.monotonic()
+                    if now >= deadline or not tracker.delay(prompt, now):
+                        break
+                    self.slot_cv.wait(timeout=min(0.1, deadline - now))
+            return not cancel.is_set()
+        finally:
+            with self.slot_cv:
+                tracker.waiting -= 1
+                self.slot_cv.notify_all()
+
+    def _kv_enter(self, key, prompt, limit, cancel, held):
+        """Reserve prompt cells and a bounded decode margin before taking control.
+        A solitary request always reaches the engine for exact capacity checks.
+        Never yield a heartbeat while holding the slot condition.
+        """
+        cost = prompt + min(limit, 4096)
+        with self.slot_cv:
+            self.kv_pending.append(key)
+        try:
+            while not cancel.is_set():
+                with self.slot_cv:
+                    cap = int(self.info.get("elastic_kv_ceiling") or 0)
+                    fits = not cap or not self.kv_active or sum(self.kv_active.values()) + cost <= cap
+                    if fits and self.kv_pending[0] is key:
+                        self.kv_active[key] = cost
+                        return True
+                    if held["handle"] is None:
+                        if self.slot_cv.wait(timeout=1):
+                            continue
+                self._release_prompt(held)
+                yield None
+            return False
+        finally:
+            with self.slot_cv:
+                self.kv_pending.remove(key)
+                self.slot_cv.notify_all()
+
+    def _kv_leave(self, key):
+        with self.slot_cv:
+            self.kv_active.pop(key, None)
+            self.slot_cv.notify_all()
+
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
                          pin_session=False, stamps=None):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
@@ -27,19 +98,30 @@ class EngineBatch:
         self._reset_read()
         self._reset_windows()
         handle, n = self._hold_prompt(ids, embeddings)
+        gate = object() if getattr(self, "kv_admit", False) and self.info.get("elastic_kv_ceiling") else None
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
         try:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
+            tracker = getattr(self, "long_decode", None)
+            if tracker is not None and n >= tracker.MIN_PROMPT:
+                if not (yield from self._wait_long(tracker, n, cancel, held)):
+                    return
+            if gate is not None:
+                # Waiting requests cannot keep a handle indefinitely. Release
+                # it before waiting, then resend only if admission was delayed.
+                if not (yield from self._kv_enter(gate, n, int(max_new), cancel, held)):
+                    return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, stamps=stamps)
         finally:
-            if held["gen"] == self.gen and self.alive():
-                try:
-                    self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
-                except EngineDied:
-                    pass
+            if gate is not None:
+                self._kv_leave(gate)
+            try:
+                self._release_prompt(held)
+            except EngineDied:
+                pass
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, stamps=None):
@@ -59,7 +141,7 @@ class EngineBatch:
 
         def attach(match: bool = True) -> None:       # the control lines are held: the prompt on this engine, and what its slots cover of it
             nonlocal handle, meet, epoch, turns
-            if held["gen"] != self.gen:             # the engine restarted while this request waited: hold it again
+            if handle is None or held["gen"] != self.gen:     # admission released it or a restart lost it
                 handle, _ = self._hold_prompt(ids, embeddings)
                 held.update(handle=handle, gen=self.gen)
                 meet, epoch, turns = [], [], set()
@@ -317,6 +399,10 @@ class EngineBatch:
                         self._reset_read()
                         resume_synced = False
                         admit0 = len(out)
+                        with self.slot_cv:
+                            tracker = getattr(self, "long_decode", None)
+                            if tracker is not None and slot_gen == self.gen:
+                                tracker.arm(slot, size())
                         self._send(f"{head} {ref()}")
                         # admitted from here, unless the KV pool sends it back to wait (below)
                         stamped = stamps is not None and "admitted" not in stamps
@@ -353,6 +439,8 @@ class EngineBatch:
                             with self.slot_cv:
                                 ends = self.slot_ends
                                 self.admission.room_refused(place, ends)
+                                if tracker is not None:
+                                    tracker.leave(slot)
                                 self.slot_busy[slot] = False
                                 self.slot_cv.notify_all()
                             slot, slot_gen = None, None
@@ -372,7 +460,7 @@ class EngineBatch:
                             if held["gen"] == self.gen:
                                 # the engine holds a bounded number of prompts and newer requests' may have pushed this
                                 # one out while it waited: it is held again before the request asks again
-                                self._send(f"PFREE {handle}")
+                                self._release_prompt(held)
                                 handle, _ = self._hold_prompt(ids, embeddings)
                                 held["handle"] = handle
                             continue
@@ -383,6 +471,9 @@ class EngineBatch:
                             sync_resume(admit0)
                         self._note_first_reused(first, last0)
                         phase = "slot" if cont else "none"
+                        if not cont and tracker is not None:
+                            with self.slot_cv:
+                                tracker.leave(slot)
                         while pending:
                             t = pending.pop(0)
                             out.append(t)
@@ -531,5 +622,8 @@ class EngineBatch:
                         carry[:] = [0, 0, 0]
                 else:
                     with self.slot_cv:
+                        tracker = getattr(self, "long_decode", None)
+                        if tracker is not None and self.gen == slot_gen:
+                            tracker.leave(slot)
                         self.slot_busy[slot] = False
                         self.slot_cv.notify_all()
