@@ -1,5 +1,7 @@
 # Qwen4-35B-A3B
 
+[单卡调优与排障 · Qwen4 tuning and troubleshooting](qwen4-tuning.md)
+
 Qwen's first Qwen4 release, on the Qwen4-Exp architecture (`qwen4exp`, the one [Flash-Next](qwen38-flash-next.md) runs) at its own
 widths. Runs on one Blackwell GPU with the same command as any model: `basalt serve PACK`. What it supports next to the others:
 [models](index.md). Rounding and quality: [precision](../precision/qwen4-35b-a3b.md).
