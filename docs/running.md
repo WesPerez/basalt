@@ -20,6 +20,13 @@ waits for a running one to end, and a running slot that cannot grow is preempted
 `--no-kv-pool` (config `"kv-pool": false`) gives each of `--max-running` slots (2 or more) its own KV for the whole `--max-context`,
 fixed at start: no slot waits for room or parks, at N times the KV.
 
+When admission control is enabled, a three-slot engine with streamed KV and no elastic pool compares total decode
+rates over two-second intervals. Each request must have at least 98,304 prompt tokens and make progress. Stalls and
+changes of membership discard the unfinished interval. A third long request can wait up to 1.5 seconds if the best
+recent three-way rate is below 85% of the worst two-way rate, with at least two intervals of each width at similar
+mean prompt lengths. Short requests skip this check. The server reports the recent rates, delay count and number
+waiting in `concurrency.long_decode` at `/v1/status`. Samples expire after two minutes or on engine restart.
+
 A request's tokens are the same alone and batched (greedy) when every routed expert is computed on one side: all on the GPU
 (Qwen4-35B-A3B resident) or all on the CPU. With experts split between VRAM and RAM (an expert cache, the CPU pool, the PCIe
 share) a token's bits can depend on where its experts ran, which depends on the cache's history, so outputs can differ in the

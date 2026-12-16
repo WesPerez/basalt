@@ -1308,7 +1308,7 @@ class Service:
                         "elastic_kv_ceiling": (getattr(self.engine, "info", {}) or {}).get("elastic_kv_ceiling")},
             "concurrency": {"serving": max(1, int(getattr(self.engine, "batch", 0) or 0)),
                             "requested": max(1, int(getattr(self.engine, "batch", 0) or 0)),
-                            **self.scheduler()},
+                            **self.scheduler(), **getattr(self.engine, "decode_status", dict)()},
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
             "activity": {"requests": requests, "in_flight": in_flight,

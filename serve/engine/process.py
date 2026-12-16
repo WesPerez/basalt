@@ -122,7 +122,7 @@ from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.flags import flag_value
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, EngineStartError, EngineStuck, WakeBlocked, split_err
-from serve.engine.slots import AdmissionQueue
+from serve.engine.slots import AdmissionQueue, LongDecode
 from serve.prompt import REPLY_KEY, PromptText, kv_room_error, room_error
 from serve.util import vram
 from serve.util.console import tagged
@@ -540,6 +540,9 @@ class ProcessEngine:
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = int(flag_value(args, "--max-running") or 0)
         self.batch = int(self.info.get("batch_slots") or 0)
+        self.long_decode = (LongDecode() if self.kv_admit and self.batch == 3
+                            and not self.info.get("elastic_kv_ceiling")
+                            and int(flag_value(args, "--kv-resident") or 0) > 0 else None)
         if asked and self.batch != asked:
             print(f"[server] warning: {asked} running requests asked, the engine runs {self.batch or 'one'}", flush=True)
         self.slot_order = list(range(self.batch))
@@ -609,6 +612,7 @@ class ProcessEngine:
     def _pump(self):
         proc, lines, log = self.proc, self.lines, self.log   # a restart replaces all three
         slot_q, prompt_q, trace_q = self.slot_q, self.prompt_q, self.trace_q
+        tracker = getattr(self, "long_decode", None)
         line = None
         try:
             for line in proc.stdout:
@@ -655,7 +659,16 @@ class ProcessEngine:
                     self.batch_progress = time.monotonic()
                 if line.startswith(("BT ", "BP ", "BDONE ")) and slot_q:   # a batch slot's own lines (BT <slot> <id> [<id> ..])
                     try:
-                        slot_q[int(line.split()[1])].put(line)
+                        fields = line.split()
+                        b = int(fields[1])
+                        target = slot_q[b]
+                        if tracker is not None:
+                            with self.slot_cv:
+                                if line.startswith("BT "):
+                                    tracker.observe(b, len(fields) - 2, time.monotonic())
+                                elif line.startswith("BDONE "):
+                                    tracker.leave(b)
+                        target.put(line)
                         if line.startswith("BDONE "):       # a request that waits for KV room asks again
                             with self.slot_cv:
                                 if self.proc is proc and self.slot_q is slot_q:
@@ -1531,6 +1544,41 @@ class ProcessEngine:
             return (sum(1 for b in self.slot_busy if not b) >= free and
                     any(e[0] * 2 <= plen for e in self.wait_lens))
 
+    def decode_status(self):
+        tracker = getattr(self, "long_decode", None)
+        if tracker is None:
+            return {}
+        with self.slot_cv:
+            return {"long_decode": tracker.status(time.monotonic())}
+
+    def _wait_long(self, tracker, prompt, cancel, held):
+        """Give two long decoders a short head start only after a measured regression.
+        Never queue short arrivals here or stop an active decoder.
+        """
+        with self.slot_cv:
+            now = time.monotonic()
+            if not tracker.delay(prompt, now):
+                return not cancel.is_set()
+            deadline = now + tracker.MAX_DELAY
+            tracker.delays += 1
+            tracker.waiting += 1
+        try:
+            if held["gen"] == self.gen and self.alive():
+                self._send(f"PFREE {held['handle']}")
+                held["handle"] = None
+            yield None
+            with self.slot_cv:
+                while not cancel.is_set() and self.long_decode is tracker and self.alive():
+                    now = time.monotonic()
+                    if now >= deadline or not tracker.delay(prompt, now):
+                        break
+                    self.slot_cv.wait(timeout=min(0.1, deadline - now))
+            return not cancel.is_set()
+        finally:
+            with self.slot_cv:
+                tracker.waiting -= 1
+                self.slot_cv.notify_all()
+
     def _kv_enter(self, key, prompt, limit, cancel, held):
         """Reserve prompt cells and a bounded decode margin before taking control.
         A solitary request always reaches the engine for exact capacity checks.
@@ -1584,14 +1632,15 @@ class ProcessEngine:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
+            tracker = getattr(self, "long_decode", None)
+            if tracker is not None and n >= tracker.MIN_PROMPT:
+                if not (yield from self._wait_long(tracker, n, cancel, held)):
+                    return
             if gate is not None:
                 # Waiting requests cannot keep a handle indefinitely. Release
                 # it before waiting, then resend only if admission was delayed.
                 if not (yield from self._kv_enter(gate, n, int(max_new), cancel, held)):
                     return
-                if held["handle"] is None:
-                    handle, n = self._hold_prompt(ids, embeddings)
-                    held.update(handle=handle, gen=self.gen)
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session)
         finally:
@@ -1616,7 +1665,7 @@ class ProcessEngine:
 
         def attach(match: bool = True) -> None:       # the control lines are held: the prompt on this engine, and what its slots cover of it
             nonlocal handle, meet, epoch, turns
-            if held["gen"] != self.gen:             # the engine restarted while this request waited: hold it again
+            if handle is None or held["gen"] != self.gen:     # admission released it or a restart lost it
                 handle, _ = self._hold_prompt(ids, embeddings)
                 held.update(handle=handle, gen=self.gen)
                 meet, epoch, turns = [], [], set()
@@ -1837,6 +1886,10 @@ class ProcessEngine:
                             more = " more=1" if self.waiting > 0 else ""   # before its next round (BGEN more=1)
                         head = (f"BGENI {slot} {left}{gen_keys()}{more} {embeddings}" if embeddings
                                 else f"BGEN {slot} {left}{gen_keys()}{more}")
+                        with self.slot_cv:
+                            tracker = getattr(self, "long_decode", None)
+                            if tracker is not None and slot_gen == self.gen:
+                                tracker.arm(slot, size())
                         self._send(f"{head} {ref()}")
                         self._hold(slot, 0)                     # admission overwrites the slot
                         phase = "admit"
@@ -1864,6 +1917,8 @@ class ProcessEngine:
                             with self.slot_cv:
                                 ends = self.slot_ends
                                 self.admission.room_refused(place, ends)
+                                if tracker is not None:
+                                    tracker.leave(slot)
                                 self.slot_busy[slot] = False
                                 self.slot_cv.notify_all()
                             slot, slot_gen = None, None
@@ -1890,6 +1945,9 @@ class ProcessEngine:
                         self._note_first_reused(first, last0)
                         cont = bool(self._ctl_result and self._ctl_result[1])
                         phase = "slot" if cont else "none"
+                        if not cont and tracker is not None:
+                            with self.slot_cv:
+                                tracker.leave(slot)
                         while pending:
                             t = pending.pop(0)
                             out.append(t)
@@ -2026,6 +2084,9 @@ class ProcessEngine:
                         carry[:] = [0, 0, 0]
                 else:
                     with self.slot_cv:
+                        tracker = getattr(self, "long_decode", None)
+                        if tracker is not None and self.gen == slot_gen:
+                            tracker.leave(slot)
                         self.slot_busy[slot] = False
                         self.slot_cv.notify_all()
 
@@ -2110,7 +2171,9 @@ class ProcessEngine:
     def queue_depth(self) -> int:
         """Requests waiting for the engine or a free slot."""
         with self.slot_cv:
-            return self.waiting + len(self.admission) + len(getattr(self, "kv_pending", ()))
+            tracker = getattr(self, "long_decode", None)
+            return (self.waiting + len(self.admission) + len(getattr(self, "kv_pending", ()))
+                    + (tracker.waiting if tracker is not None else 0))
 
     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False,
                   turns=()) -> int | None:
