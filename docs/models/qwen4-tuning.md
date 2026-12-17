@@ -19,6 +19,15 @@
 | 在约 128K 处失去复用 | 先测早期分词差异后的[前缀匹配](../../tests/program/prefix_anchor_test.cpp)。实际上下文还要容纳输入、生成和引擎保留位。 |
 | 怀疑 KV 精度影响质量 | 固定权重，分别测 NVFP4、INT8、FP16 KV 的分散取数、跨段推理、峰值和首字。简单取数通过只能说明该任务可用。 |
 
+## 桌面服务接入
+
+嵌入式主机可用 [DesktopService](../../serve/models/qwen4_desktop.py) 创建 Qwen4 服务，沿用原有的引擎、分词器、模板和 `dialect`。普通 `Service` 和原生聊天模板保持原有行为。每轮按客户端设置更新线程内的 `request_ctx.serial` 和 `request_ctx.no_tools`，请求结束后清除这两个值。
+
+- 长文本无工具会话在短追问时保留同一条系统提示。字面工具示例、强制调用和真实工具分别处理。用[前缀测试](../../serve/tests/test_qwen4_desktop.py)检查系统提示变化对已分词历史的影响。
+- 历史清理只处理助手的 `reasoning_content`。生成时把当前请求的 `live` 传给 `run`，检测到持续重复时沿用 `answer_now` 路径收尾。关闭 `thinking_loop_tokens` 会同时关闭历史清理和实时检测。此策略可能提前结束合法的重复推理。
+- 需要空闲回收时，将实际模型设置传入 `cache_settings`。从现有空闲循环定期调用 `service.idle_cache.check(service, time.monotonic(), available_mib, incoming)`。`available_mib()` 返回物理和提交余量，单位为 MiB。`incoming()` 在收到请求或准备停服时返回真。主机负责处理引擎错误和超时，超时的清理命令仍可能执行。
+- [回收保护](../../serve/idle_cache.py)只在纯内存快照持续挤占余量且服务空闲时请求清理。磁盘层启用时禁止调用清理命令。模型保持加载，后续切回已释放的会话可能需要重读。检查预算时应同时计入切换中的两份快照和检查点保存所需的临时空间。
+
 ## 上线前
 
 - DSH 和 Codex 都可走 Responses。逐项对照工具声明、可读摘要、历史重发和流事件。覆盖多行参数、截断、取消后重试以及思考循环。只回放可读内容。

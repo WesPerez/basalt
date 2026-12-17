@@ -1,0 +1,20 @@
+{
+  "max-running": 3,
+  "max-context": 262144,
+  "kv": "nvfp4",
+  "kv-resident": 20480,
+  "expert-cache": "auto",
+  "resident-budget-gib": 11.8,
+  "vram-reserve-mib": 1250,
+  "ram-reserve-mib": 4096,
+  "prompt-cache": 3,
+  "prompt-cache-every": 8192,
+  "checkpoint-pool-mib": 1024,
+  "conversation-cache-eviction": "value",
+  "conversation-cache-min-tokens": 1024,
+  "conversation-cache-slots": 3,
+  "conversation-cache-mib": 4864,
+  "conversation-cache-min-free-mib": 6144,
+  "conversation-cache-min-commit-mib": 4096,
+  "conversation-cache-max-process-mib": 26112
+}
