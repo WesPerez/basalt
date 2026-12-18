@@ -37,6 +37,20 @@ with service.request_scope(request, responses_body=body):
 - 需要空闲回收时，将实际模型设置传入 `cache_settings`。从现有空闲循环定期调用 `service.idle_cache.check(service, time.monotonic(), available_mib, incoming)`。`available_mib()` 返回物理和提交余量，单位为 MiB。`incoming()` 在收到请求或准备停服时返回真。主机负责处理引擎错误和超时，超时的清理命令仍可能执行。
 - [回收保护](../../serve/idle_cache.py)只在纯内存快照持续挤占余量且服务空闲时请求清理。磁盘层启用时禁止调用清理命令。模型保持加载，后续切回已释放的会话可能需要重读。检查预算时应同时计入切换中的两份快照和检查点保存所需的临时空间。
 
+## 复用流式连接
+
+独立桌面监听器可选择 [ResponsesKeepAlive](../../serve/response_keepalive.py)。在包装主机的请求处理类时将它放在最前面，逐次请求重新鉴权。
+
+```python
+from serve.handler import make_handler
+from serve.response_keepalive import ResponsesKeepAlive
+
+class Handler(ResponsesKeepAlive, make_handler(service)):
+    pass
+```
+
+只有 HTTP/1.1 的流式 `POST /v1/responses` 且提供唯一明确的内容长度时才启用分块响应。请求要求关闭、升级、分块上传或带有 Expect 时沿用原路径。终态事件与结束块一起写入，中途取消则关闭连接。用[连接测试](../../serve/tests/test_response_keepalive.py)检查复用、路由切换和异常。代理是否读完并复用连接需要实测。连接复用不会省掉每轮重传的历史和图片。
+
 ## 上线前
 
 - 按入口接收、网关转发、服务读完请求体、预填、首个有效增量、首正文或工具参数、终态分别计时。代理可能忽略心跳，或者在下游断开后继续读取。服务端完成次数和客户端成功次数要分开统计。
