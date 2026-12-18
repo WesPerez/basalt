@@ -8,8 +8,8 @@ typed SSE events.
     `/cancel` route are a 404 (`not_found`) naming the stateless contract. A `store: true` is not refused (OpenAI's
     SDKs send `store: false`; a client that asks is served the answer it wants and just cannot retrieve it later).
   * Leading `instructions`/`developer` messages merge into one system message so the cache prefix is stable.
-  * Function, `namespace` and `custom` tools are supported; hosted tools are dropped; `additional_tools` items,
-    the tool declarations Codex replays from a session's history, are skipped.
+  * Function, `namespace` and `custom` tools are supported. The stateless all-turns protocol also carries active
+    developer declarations in `additional_tools`. Ordinary replay items stay out of the tool catalog.
   * Foreign compaction items are skipped. Visible history before and after them is retained.
     If no readable conversation remains, the request is refused.
   * Thinking returns as `reasoning_text` and, unless the request sets `reasoning.summary` to `"none"`, also on the
@@ -258,7 +258,7 @@ def input_messages(req: dict, *, late_system: bool = False) -> list[dict]:
             raise ResponsesError("item references need stored responses, and this server keeps none: send the items "
                                  "themselves", param, "unsupported_parameter")
         elif kind == "additional_tools":
-            continue                                # replayed tool declarations; the request's tools are the live set
+            continue                                # tool declarations are never chat messages
         elif kind in COMPACTION_ITEMS:
             open_turn = None
             thinking.clear()
@@ -308,6 +308,44 @@ def _order_tool_results(messages):
             c.pop("_call_id", None)
 
 
+def with_input_tools(req: dict) -> dict:
+    """Read the live Lite catalog once, before tool selection, grammar construction and response assembly."""
+    items = req.get("input")
+    reasoning = req.get("reasoning")
+    if (not isinstance(items, list) or req.get("store") is not False
+            or not isinstance(reasoning, dict) or reasoning.get("context") != "all_turns"
+            or req.get("tool_choice") == "none"):
+        return req
+    extra = []
+    for i, item in enumerate(items):
+        if not isinstance(item, dict) or item.get("type") != "additional_tools" or item.get("role") != "developer":
+            continue
+        if not isinstance(item.get("tools"), list):
+            raise ResponsesError("additional tools must be an array", f"input[{i}].tools")
+        extra.extend(item["tools"])
+    if not extra:
+        return req
+    given = req.get("tools")
+    if given is not None and not isinstance(given, list):
+        raise ResponsesError("tools must be an array", "tools")
+    # Repeated batches may carry the same declarations. A different schema or kind for the
+    # same flattened name would make both tool_choice and replay ambiguous.
+    merged = []
+    seen = {}
+    for tool in [*(given or []), *extra]:
+        if not isinstance(tool, dict):
+            raise ResponsesError("expected a tool object", "tools")
+        if tool.get("type") in ("custom", "function", "namespace") and isinstance(tool.get("name"), str):
+            name = tool["name"]
+            if name in seen:
+                if seen[name] != tool:
+                    raise ResponsesError("conflicting tool declarations", "tools")
+                continue
+            seen[name] = tool
+        merged.append(tool)
+    return dict(req, tools=merged)
+
+
 def request_tools(req: dict):
     """-> (template tools or None, {template name: (namespace, name, kind)}, names of hosted tools left out)."""
     tools, names, skipped = [], {}, []
@@ -321,6 +359,8 @@ def request_tools(req: dict):
         if not isinstance(name, str) or not name:
             raise ResponsesError("a tool needs a name", param + ".name")
         flat = f"{namespace}.{name}" if namespace else name
+        if flat in names:
+            raise ResponsesError("ambiguous tool name", param + ".name")
         description = tool.get("description")
         if description is not None and not isinstance(description, str):
             raise ResponsesError("tool description must be a string", param + ".description")

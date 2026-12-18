@@ -12,6 +12,10 @@ _EXEC = (
     'Use quoted lines so JS backticks and ${...} stay literal. Escape quotes and backslashes as needed. '
     'For updates read the target first. Use a bare @@ on its own line, no guessed headings or line numbers. '
     'Prefix each line with space, + or -. Copy nearby context exactly. After a mismatch re-read and use a smaller hunk.')
+_IMAGE = (
+    'Tool images can be sent again on every step. Reuse unchanged views. For local visual checks, '
+    'prefer a preview or a focused crop when sufficient. Inspect the full image when needed. '
+    'Keep original files and requested deliverables at the requested quality.')
 _CUA = (
     'In cua_repl use let for persistent variables and only documented cua and nodeRepl APIs. '
     'Make the initial call alone. Never use text() or console in cua_repl. Reuse valid handles. '
@@ -40,8 +44,11 @@ def guidance(tools):
     if not tools:
         return ''
     hints = []
-    if any(_matches(t, 'codex_exec_', 'input', ('JavaScript', 'tools.exec_command', 'apply_patch')) for t in tools):
+    executors = [t for t in tools if _matches(t, 'codex_exec_', 'input', ('JavaScript', 'tools.exec_command', 'apply_patch'))]
+    if executors:
         hints.append(_EXEC)
+        if any(re.search(r'\bview_image\b', t['description']) for t in executors):
+            hints.append(_IMAGE)
     if any(_matches(t, 'codex_js_', 'code', ('cua.getTab', 'cua.getState', 'nodeRepl')) for t in tools):
         hints.append(_CUA)
     return '\n'.join([_PLAN, *hints]) if hints else ''

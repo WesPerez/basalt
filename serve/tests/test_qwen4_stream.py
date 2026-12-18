@@ -52,6 +52,16 @@ class Policy(unittest.TestCase):
         self.assertNotIn("apply_patch", guidance([CUA]))
         self.assertNotIn("cua.getTab", guidance([EXEC]))
 
+    def test_image_hint_requires_the_matching_executor(self):
+        image = dict(EXEC, description=EXEC["description"] + " tools.view_image(path)")
+        hint = "Reuse unchanged views"
+        for tools in ([EXEC], [CUA], [EXEC, dict(CUA, description=CUA["description"] + " view_image")],
+                      [EXEC, dict(image, parameters={})], [dict(image, description=EXEC["description"] + " preview_image")]):
+            self.assertNotIn(hint, guidance(tools))
+        self.assertEqual(guidance([image, EXEC, CUA]), guidance([CUA, EXEC, image]))
+        self.assertEqual(guidance([image, image]).count(hint), 1)
+        self.assertIn("full image when needed", guidance([image]))
+
     def test_budget_and_opt_out(self):
         def echo(req):
             yield "done", req

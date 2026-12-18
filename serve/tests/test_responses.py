@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.api.responses import (ENCRYPTED_PREFIX, ResponsesError, input_messages, request_tools,  # noqa: E402
-                             allowed_tool_choice, template_kwargs, text_format)
+                             allowed_tool_choice, template_kwargs, text_format, with_input_tools)
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.handler import make_handler, serve  # noqa: E402
 from serve.service import Service  # noqa: E402
@@ -170,6 +170,23 @@ class Parsing(unittest.TestCase):
             {"type": "message", "role": "assistant", "content": "a"}]})
         self.assertEqual(msgs, [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}])
 
+    def test_only_explicit_lite_developer_tools_join_the_live_catalog(self):
+        tool = {"name": "view", "type": "custom"}
+        batch = {"type": "additional_tools", "role": "developer", "tools": [tool]}
+        req = dict(store=False, reasoning={"context": "all_turns"}, tools=TOOLS, input=[batch, batch])
+        for other in (dict(req, reasoning={}), dict(req, store=True), dict(req, tool_choice="none"),
+                      dict(req, input=[dict(batch, role="user")]), dict(req, input="hi")):
+            self.assertIs(with_input_tools(other), other)
+        self.assertEqual(with_input_tools(req)["tools"], [*TOOLS, tool])
+        self.assertEqual(req["tools"], TOOLS)
+        for bad in ({}, [None], [dict(tool, type="function")]):
+            with self.assertRaises(ResponsesError):
+                with_input_tools(dict(req, input=[batch, dict(batch, tools=bad)]))
+        ns = {"name": "box", "type": "namespace", "tools": [tool]}
+        with self.assertRaises(ResponsesError):
+            request_tools(with_input_tools(dict(req, tools=[dict(tool, name="box.view")],
+                                               input=[dict(batch, tools=[ns])])))
+
     def test_foreign_compaction_preserves_surrounding_messages(self):
         for kind in ("compaction", "context_compaction"):
             with self.subTest(kind=kind):
@@ -321,6 +338,30 @@ class Server(unittest.TestCase):
 
 
 class OverHttp(Server):
+    def test_lite_custom_stream_and_followup(self):
+        self.engine.scripts = [self.tok.encode(script, parse_special=True) for script in (
+            "</think>\n\n<tool_call>\n<function=box.view>\n<parameter=input>\nblue\n</parameter>\n"
+            "</function>\n</tool_call><|im_end|>", ANSWER + "<|im_end|>")]
+        self.engine.script = self.engine.scripts[0]
+        box = dict(type="namespace", name="box", tools=[dict(type="custom", name="view")])
+        batch = dict(type="additional_tools", role="developer", tools=[box, *TOOLS])
+        req = dict(model="basalt", input=[batch, dict(role="user", content="look")], stream=True,
+                   store=False, reasoning=dict(context="all_turns"), parallel_tool_calls=False,
+                   tool_choice=dict(type="allowed_tools", mode="auto",
+                                    tools=[dict(type="custom", name="view", namespace="box")]))
+        code, events = self.post(req)
+        self.assertEqual(code, 200, events)
+        self.assertEqual(events[-1]["type"], "response.completed")
+        call, = events[-1]["response"]["output"]
+        self.assertEqual((call["type"], call["namespace"], call["name"], call["input"]),
+                         ("custom_tool_call", "box", "view", "blue"))
+        self.assertEqual("".join(e["delta"] for e in events if e["type"] == "response.custom_tool_call_input.delta"), "blue")
+        self.assertNotIn("exec_command", self.tok.decode(self.engine.last_prompt))
+        req["input"].extend([call, dict(type="custom_tool_call_output", call_id=call["call_id"], output="before")])
+        code, response = self.post(dict(req, stream=False))
+        self.assertEqual((code, response["status"]), (200, "completed"))
+        self.assertIn("before", self.tok.decode(self.engine.last_prompt))
+
     def test_foreign_compaction_requires_readable_conversation(self):
         for kind in ("compaction", "context_compaction"):
             item = {"type": kind, "encrypted_content": "opaque-provider-history"}

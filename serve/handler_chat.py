@@ -187,6 +187,7 @@ class ChatRoutes:
 
     def _responses_prepare(self, req):
         responses_api.check_request(req)
+        req = responses_api.with_input_tools(req)
         messages = responses_api.input_messages(req, late_system=self._late_system())
         items = req.get("input")
         if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)

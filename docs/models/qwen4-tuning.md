@@ -37,6 +37,16 @@ with service.request_scope(request, responses_body=body):
 - 需要空闲回收时，将实际模型设置传入 `cache_settings`。从现有空闲循环定期调用 `service.idle_cache.check(service, time.monotonic(), available_mib, incoming)`。`available_mib()` 返回物理和提交余量，单位为 MiB。`incoming()` 在收到请求或准备停服时返回真。主机负责处理引擎错误和超时，超时的清理命令仍可能执行。
 - [回收保护](../../serve/idle_cache.py)只在纯内存快照持续挤占余量且服务空闲时请求清理。磁盘层启用时禁止调用清理命令。模型保持加载，后续切回已释放的会话可能需要重读。检查预算时应同时计入切换中的两份快照和检查点保存所需的临时空间。
 
+## Responses Lite
+
+当 `store=false` 且 `reasoning.context=all_turns` 时，[Responses 解析器](../../serve/api/responses.py)将开发者的 `additional_tools` 声明与顶层工具合并，供工具选择、语法约束和响应组装共用。相同声明只保留一次，冲突名称在生成前报错。普通历史中的声明仍会跳过，禁用工具时不会启用历史工具。用[流式往返测试](../../serve/tests/test_responses.py)验证原生自定义工具、命名空间与结果续答。
+
+## 带图工具会话
+
+工具结果中的图片可能随每个后续请求重传。按单次请求统计图片数量和 Base64 长度，再按图片摘要核对相邻轮次。模型前缀命中率高时，网络传输仍可能占用大部分耗时。逐跳核对收发字节与内容编码，代理在收齐请求后做的压缩只对后续链路生效。
+
+当匹配的串行执行工具同时声明 `view_image`，桌面提示会建议复用未变化的视图，局部检查优先考虑预览或裁剪。需要细节时仍查看完整图片。提示随工具声明保持稳定，服务不会据此裁剪图片或删除历史。上线后分别核对新图片数量、上传时间、工具完成率和视觉检查质量。
+
 ## 复用流式连接
 
 独立桌面监听器可选择 [ResponsesKeepAlive](../../serve/response_keepalive.py)。在包装主机的请求处理类时将它放在最前面，逐次请求重新鉴权。
