@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import re
-from contextlib import closing
+from contextlib import closing, contextmanager
+from hashlib import sha256
 
 from serve.idle_cache import IdleCacheGuard
 from serve.models import qwen4_reasoning as reasoning
 from serve.models.qwen4 import Qwen4
+from serve.models.qwen4_stream import SerialTurns
+from serve.models.qwen4_tools import guidance
 from serve.service import Service
 
 NO_TOOLS = (
@@ -60,6 +63,9 @@ def prompt_messages(messages, tools, force=None, *, serial=False, no_tools=False
     """Make the hint depend on the retained history across ordinary follow-ups."""
     hints = []
     if tools and serial:
+        hint = guidance(tools) if not force and not no_tools else ""
+        if hint:
+            messages = _add_hint(messages, hint)
         hints.append(SERIAL)
     if tools or (len(messages) > 1 and messages[-1].get('role') == messages[-2].get('role') == 'tool'):
         hints.append(RESULTS)
@@ -75,13 +81,28 @@ def prompt_messages(messages, tools, force=None, *, serial=False, no_tools=False
 
 
 class DesktopService(Service):
-    """An embedding can set request_ctx.serial and request_ctx.no_tools per request."""
+    """A desktop host can wrap dispatch with request_scope before preparing a request."""
 
     def __init__(self, *args, cache_settings=None, **kwargs):
         super().__init__(*args, **kwargs)
         if not isinstance(self.dialect, Qwen4):
             raise ValueError('The desktop policy requires the Qwen4 dialect')
         self.idle_cache = IdleCacheGuard(cache_settings or {})
+        self.serial_turns = SerialTurns()
+
+    @contextmanager
+    def request_scope(self, req, *, responses_body=None):
+        """Use the original Responses bytes only. The scope must include stream consumption."""
+        ctx = self.request_ctx
+        old = tuple(getattr(ctx, k, None) for k in ("serial", "no_tools", "response_digest"))
+        digest = sha256(responses_body).digest() if responses_body else None
+        ctx.serial = req.get("parallel_tool_calls") is False
+        ctx.no_tools = req.get("tool_choice") == "none"
+        ctx.response_digest = digest
+        try:
+            yield
+        finally:
+            ctx.serial, ctx.no_tools, ctx.response_digest = old
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
         ctx = self.request_ctx
@@ -93,10 +114,17 @@ class DesktopService(Service):
 
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
             live=None, stream_tools=True, pin_session=False):
-        stream = super().run(ids, thinking, tools, max_new, sampling, cancel, force=force, session=session,
-                             live=live, stream_tools=stream_tools, pin_session=pin_session)
-        with closing(stream):
-            if thinking and self.thinking_loop_tokens and live is not None:
-                yield from reasoning.guarded_events(stream, live)
-            else:
-                yield from stream
+        run = super().run
+
+        def generate(req):
+            stream = run(ids, thinking, tools, max_new, req, cancel, force=force, session=session,
+                         live=live, stream_tools=stream_tools, pin_session=pin_session)
+            with closing(stream):
+                if thinking and self.thinking_loop_tokens and live is not None:
+                    yield from reasoning.guarded_events(stream, live)
+                else:
+                    yield from stream
+
+        digest = getattr(self.request_ctx, "response_digest", None)
+        yield from self.serial_turns.run(generate, sampling or {}, tools, force, thinking, live, cancel, digest,
+                                         default_budget=self.reasoning_budget_tokens)
