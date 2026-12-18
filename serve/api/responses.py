@@ -186,6 +186,16 @@ def input_messages(req: dict, *, late_system: bool = False) -> list[dict]:
     if instructions not in (None, ""):
         messages.append({"role": "system", "content": _content(instructions, "instructions")
                          if not isinstance(instructions, str) else instructions})
+    # Plain-text response length is a style preference. Leave structured output and token budgets alone.
+    text = req.get("text")
+    if isinstance(text, dict) and text.get("verbosity") is not None and text_format(req) is None:
+        verbosity = text["verbosity"]
+        if verbosity not in ("low", "medium", "high"):
+            raise ResponsesError("verbosity must be low, medium or high", "text.verbosity")
+        hint = {"low": "Prefer a concise final answer.",
+                "medium": "Use a balanced amount of detail in the final answer.",
+                "high": "Prefer a detailed final answer when useful."}[verbosity]
+        messages.append({"role": "system", "content": hint})
     items = req.get("input")
     if items is None:
         raise ResponsesError("input is required: a string or an array of input items", "input", "missing_required_parameter")

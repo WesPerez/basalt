@@ -245,6 +245,25 @@ class Parsing(unittest.TestCase):
                                          {"type": "function", "name": "g", "parameters": None}]})[0]
         self.assertEqual([t["parameters"]["type"] for t in tools], ["object", "object"])
 
+    def test_verbosity_applies_to_plain_answers_without_changing_history(self):
+        req = dict(instructions="Keep the format.", input=[dict(role="developer", content="Keep units."),
+                                                          dict(role="user", content="What is the distance?")])
+        original = input_messages(req)
+        for level, word in (("low", "concise"), ("medium", "balanced"), ("high", "detailed")):
+            text = dict(verbosity=level, format=dict(type="text"))
+            messages = input_messages(dict(req, text=text))
+            self.assertIn(word, messages[0]["content"])
+            self.assertTrue(messages[0]["content"].startswith("Keep the format."))
+            self.assertTrue(messages[0]["content"].endswith("Keep units."))
+            self.assertEqual(messages[1:], original[1:])
+            text["format"] = dict(type="json_object")
+            self.assertEqual(input_messages(dict(req, text=text)), original)
+        self.assertEqual(input_messages(dict(req, text=dict(verbosity=None))), original)
+        for bad in ("long", ["low"]):
+            with self.assertRaises(ResponsesError) as error:
+                input_messages(dict(req, text=dict(verbosity=bad)))
+            self.assertEqual(error.exception.param, "text.verbosity")
+
     def test_effort_and_text_format(self):
         self.assertEqual(template_kwargs({"reasoning": {"effort": "minimal"}}), {"reasoning_effort": "minimal"})
         self.assertEqual(template_kwargs({"reasoning": {"effort": "none"}}), {"enable_thinking": False})
