@@ -710,6 +710,40 @@ class ParallelService(ParallelCase):
         with self.engine.slot_cv:
             self.engine.slot_busy[0] = False
 
+    @mock.patch("serve.engine.process_batch.SLOT_BEAT_S", 0.02)
+    def test_full_slots_ping_without_locks_and_release_ticket(self):
+        self.start(2, continuous=True)
+        e = self.engine
+        for mode in ("cancel", "close", "run"):
+            with self.subTest(mode=mode):
+                with e.slot_cv:
+                    e.slot_busy[:] = [True, True]
+                cancel = threading.Event()
+                gen = e.generate(list(b"wait for room"), 64, {}, cancel)
+                try:
+                    self.assertIsNone(next(gen))
+                    self.assertFalse(e.ctl.locked())
+                    self.assertFalse(e.slot_cv._is_owned())
+                    self.assertEqual(len(e.admission), 1)
+                    self.assertIsNone(next(gen))
+                    if mode == "cancel":
+                        cancel.set()
+                        with e.slot_cv:
+                            e.slot_busy[0] = False
+                        self.assertEqual(list(gen), [])
+                    elif mode == "run":
+                        with e.slot_cv:
+                            e.slot_busy[0] = False
+                        self.assertEqual([t for t in gen if t is not None], list(b"ok, done.") + [257])
+                finally:
+                    gen.close()
+                    with e.slot_cv:
+                        e.slot_busy[:] = [False, False]
+                        e.slot_cv.notify_all()
+                self.assertEqual(len(e.admission), 0)
+                self.assertFalse(e.admission.room)
+                self.assertFalse(e.ctl.locked())
+
     def test_reads_that_gave_way_in_every_slot_do_not_stall(self):
         """Two long reads, then short requests: no read gives way to a request that finds no free slot, and
         nothing stalls with every slot holding a read that gave way (issue #2)."""

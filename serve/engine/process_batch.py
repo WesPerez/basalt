@@ -10,6 +10,7 @@ from serve.prompt import PromptText, room_error
 
 
 SLOT_MARGIN = 8       # tokens the engine keeps free in a slot's context beyond prompt and answer
+SLOT_BEAT_S = 10.0
 
 
 class EngineBatch:
@@ -307,8 +308,11 @@ class EngineBatch:
                         if slot is None:
                             # prefer the slot holding this prompt's start, else the longest unused
                             refresh = False
-                            with self.slot_cv:
-                                while True:
+                            beat = time.monotonic()
+                            while True:
+                                with self.slot_cv:
+                                    if cancel.is_set():
+                                        return
                                     if any(not self.slot_busy[b] and self.slot_held[b] > 0
                                            and (b >= len(epoch) or epoch[b] != self.slot_epoch[b])
                                            for b in self.slot_order):
@@ -342,9 +346,13 @@ class EngineBatch:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=10.0)
-                                    if cancel.is_set():
-                                        return
+                                    self.slot_cv.wait(timeout=min(1.0, SLOT_BEAT_S))
+                                if cancel.is_set():
+                                    return
+                                # Keep the ticket, but let other requests use the slots during a slow socket write.
+                                if time.monotonic() - beat >= SLOT_BEAT_S:
+                                    beat = time.monotonic()
+                                    yield None
                             if refresh:
                                 if not holding:
                                     ok = yield from self._take_control(cancel, size())
